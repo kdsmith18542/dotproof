@@ -267,8 +267,8 @@ jobs:
           gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --verbose story4.receipt.json
           gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --replay spot story4.receipt.json
           # Change one byte of one tile: the manifest check and a full replay must both fail.
-          tile=$(ls tiles | head -n 1)
-          printf 'X' | dd of="tiles/$tile" bs=1 seek=7 conv=notrunc
+          tiles=(tiles/*)
+          printf 'X' | dd of="${tiles[0]}" bs=1 seek=7 conv=notrunc
           if gate4 verify-manifest --trust keys4/public-key.json --tiles tiles story.manifest.json; then
             echo "::error::A manifest verified against a damaged tile."; exit 1
           fi
