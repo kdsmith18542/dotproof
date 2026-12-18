@@ -8,6 +8,8 @@
   <ItemGroup>
     <!-- Gate 1 tests check the internal lookup tables directly. -->
     <InternalsVisibleTo Include="DotProof.Kernels.Tests" />
+    <!-- Gate 2's model code uses the same rounding helpers and integer square root. -->
+    <InternalsVisibleTo Include="DotProof.Model" />
   </ItemGroup>
 
 </Project>

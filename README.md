@@ -12,7 +12,7 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 | --- | --- | --- |
 | 0 | int8 matmul bit-identical across ISAs | In progress |
 | 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | In progress |
-| 2 | One small model end to end, identical tokens on x64 and Arm64 | Not started |
+| 2 | One small model end to end, identical tokens on x64 and Arm64 | In progress |
 | 3 | Receipts and verifier | Not started |
 | 4 | Budget planner, tile store, signed manifests | Not started |
 
@@ -80,6 +80,34 @@ dotnet run -c Release --project tools/DotProof.Gate1                  # hashes, 
 dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
 dotnet run -c Release --project tools/DotProof.Gate1 -- --golden      # regenerate golden hashes
 ```
+
+## Gate 2
+
+One small model end to end: [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K), a 260K-parameter Llama 2 trained on TinyStories (dim 64, 5 layers, 8 heads with 4 KV heads, 512-token vocabulary, 512-token context), with its tokenizer `tok512.bin`. Both are MIT licensed and small (about 1 MB), so CI downloads them from Hugging Face and checks each file by SHA-256 instead of storing them in the repository.
+
+`src/DotProof.Model` runs it with integer arithmetic only:
+
+| Step | How |
+| --- | --- |
+| Load | llama2.c's legacy float32 checkpoint (version 0); the RoPE tables in the file are skipped and computed by Gate 1 |
+| Weights | int8 per output row: q = round(127 · w / max\|w\|), half away from zero, and a scale max\|w\| / 127 kept as an int64 with 48 fraction bits, all computed exactly from the float bits. Norm gains become Q16.16 |
+| Activations | Q16.16. Before each matrix multiply, every row is quantized to int8 against its own max\|x\|, so batching rows never changes a result |
+| Matrix multiply | `Int8MatMul` on the chosen path; the int32 sums are rescaled with one 128-bit multiply and a rounded division |
+| Attention | exact 128-bit q·k, scaled by 1/sqrt(head size), Gate 1 softmax, exact 128-bit sum of p·v |
+| Other | Gate 1 RMSNorm (ε = 1e-5), interleaved RoPE with base 10000, SiLU · gate, saturating residual adds |
+| Tokenizer | llama2.c's byte-pair encoding and decoding, with merge scores compared through integer keys made from their float bits |
+| Sampling | greedy (lowest token id on a tie), or temperature sampling: Gate 1 softmax and llama2.c's xorshift generator, all in integers |
+
+`tests/DotProof.Kernels.Tests/gate2-golden.json` holds, for five cases (greedy, two sampled, an empty prompt, and a run to the full 512-token context), the tokens, the decoded text and a SHA-256 of every step's logits. The Gate 2 runner checks every supported path against it, plus a threaded run and a prompt run one token at a time, and reports how far the integer logits are from the float model's (run in double precision); that comparison is informational, because the float model is not bit-exact across machines. A small synthetic model with pinned hashes is built in, so the tests cover the whole pipeline even where the model can't be downloaded.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate2 -- --fetch --check tests/DotProof.Kernels.Tests/gate2-golden.json --compare-float 128
+dotnet run -c Release --project tools/DotProof.Gate2 -- --golden      # regenerate the golden file
+DOTPROOF_MODEL_DIR=$PWD/models dotnet test -c Release                # include the real model in the tests
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model other.bin --tokenizer tok.bin --prompt "Hi" --steps 64   # any legacy llama2.c model
+```
+
+`tools/DotProof.Gate2.Wasm` builds the same runner for WebAssembly, as for Gate 0. It can't download, so pass the files in with `-in`.
 
 ## Building
 

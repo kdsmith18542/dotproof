@@ -37,15 +37,24 @@ jobs:
         run: dotnet run -c Release --project tools/DotProof.Gate0 -- --require ${{ matrix.require }} --paths-file gate0-paths-${{ matrix.os }}.txt
       - name: Gate 1 hashes and accuracy
         run: dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
+      # Gate 2 downloads stories260K (about 1 MB) and its tokenizer from Hugging Face and checks both by SHA-256.
+      - name: Gate 2, one small model end to end
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate2 --
+          --fetch --model-dir models --require ${{ matrix.require }}
+          --check tests/DotProof.Kernels.Tests/gate2-golden.json --compare-float 128
       - name: Test against golden hashes
         run: dotnet test -c Release
+        env:
+          DOTPROOF_MODEL_DIR: ${{ github.workspace }}/models
+          DOTPROOF_REQUIRE_MODEL: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-${{ matrix.os }}
           path: gate0-paths-${{ matrix.os }}.txt
           if-no-files-found: error
 
-  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0 runner for
+  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0 and Gate 2 runners for
   # browser-wasm and run it under Node.js, once in the interpreter and once compiled ahead of time (AOT), because
   # the two turn PackedSimd calls into WebAssembly SIMD differently. The xunit tests don't run on WebAssembly,
   # so --check and --sweep make the golden-hash and shape checks the tests would make.
@@ -82,6 +91,18 @@ jobs:
           --
           --require Scalar,PackedSimd --paths-file /work/paths.txt
           --check /work/gate0-golden.json --sweep
+      - name: Download the Gate 2 model
+        run: dotnet run -c Release --project tools/DotProof.Gate2 -- --fetch --fetch-only --model-dir models
+      - name: Build the Gate 2 runner for WebAssembly
+        run: dotnet publish tools/DotProof.Gate2.Wasm -c Release -p:RunAOTCompilation=${{ matrix.aot }} -o artifacts/wasm-gate2
+      - name: Run Gate 2 on WebAssembly against golden hashes
+        run: >-
+          node artifacts/wasm-gate2/wwwroot/run.mjs
+          -in models/stories260K.bin=/work/models/stories260K.bin
+          -in models/tok512.bin=/work/models/tok512.bin
+          -in tests/DotProof.Kernels.Tests/gate2-golden.json=/work/gate2-golden.json
+          --
+          --model-dir /work/models --require Scalar,PackedSimd --check /work/gate2-golden.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-wasm-${{ matrix.mode }}
