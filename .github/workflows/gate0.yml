@@ -35,6 +35,8 @@ jobs:
           dotnet-version: 11.0.x
       - name: Show CPU paths and throughput
         run: dotnet run -c Release --project tools/DotProof.Gate0 -- --require ${{ matrix.require }} --paths-file gate0-paths-${{ matrix.os }}.txt
+      - name: Gate 1 hashes and accuracy
+        run: dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
       - name: Test against golden hashes
         run: dotnet test -c Release
       - uses: actions/upload-artifact@v4

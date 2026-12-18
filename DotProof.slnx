@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/DotProof.Gate0/DotProof.Gate0.csproj" />
+    <Project Path="tools/DotProof.Gate1/DotProof.Gate1.csproj" />
   </Folder>
 </Solution>

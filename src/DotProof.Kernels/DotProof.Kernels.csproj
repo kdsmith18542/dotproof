@@ -5,4 +5,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Gate 1 tests check the internal lookup tables directly. -->
+    <InternalsVisibleTo Include="DotProof.Kernels.Tests" />
+  </ItemGroup>
+
 </Project>
