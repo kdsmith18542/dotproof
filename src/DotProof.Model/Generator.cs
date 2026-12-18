@@ -56,6 +56,17 @@ public sealed class Sampler
         return lastNonZero;
     }
 
+    /// <summary>
+    /// Moves the generator on by <paramref name="draws"/> draws, as if <see cref="Next"/> had sampled that many
+    /// tokens. Greedy sampling draws nothing, so this does nothing then. Used to check one sampled step on its own.
+    /// </summary>
+    public void Advance(int draws)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(draws);
+        if (TemperatureQ16 == 0) return;
+        for (int i = 0; i < draws; i++) NextU32();
+    }
+
     /// <summary>Index of the largest value; the lowest index on a tie.</summary>
     public static int ArgMax(ReadOnlySpan<int> values)
     {

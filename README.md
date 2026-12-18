@@ -4,7 +4,7 @@ Bit-exact integer LLM kernels for .NET 11, with signed receipts that anyone can 
 
 DotProof runs quantized model layers using integer arithmetic only. Integer addition gives the same answer in any order, so every CPU (x64, Arm64) and WebAssembly produces the same bits. Because of that, a receipt for any decode step can be recomputed and checked on a different machine.
 
-Planned components: integer kernels, a conformance harness, a budget planner and tile store, an F# contract compiler for typed plan and tool contracts, hash-chained receipts signed with ML-DSA (Ed25519 where post-quantum crypto isn't available), and a verifier.
+Planned components: integer kernels, a conformance harness, a budget planner and tile store, an F# contract compiler for typed plan and tool contracts, hash-chained receipts signed with both ML-DSA-65 (post-quantum) and Ed25519, and a verifier.
 
 ## Status
 
@@ -13,7 +13,7 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 | 0 | int8 matmul bit-identical across ISAs | In progress |
 | 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | In progress |
 | 2 | One small model end to end, identical tokens on x64 and Arm64 | In progress |
-| 3 | Receipts and verifier | Not started |
+| 3 | Receipts and verifier | In progress |
 | 4 | Budget planner, tile store, signed manifests | Not started |
 
 ## Gate 0
@@ -108,6 +108,45 @@ dotnet run -c Release --project tools/DotProof.Gate2 -- --model other.bin --toke
 ```
 
 `tools/DotProof.Gate2.Wasm` builds the same runner for WebAssembly, as for Gate 0. It can't download, so pass the files in with `-in`.
+
+## Gate 3
+
+Receipts and a verifier, in `src/DotProof.Receipts`. A receipt records one generation run as a hash chain, and a seal signs the chain's last hash. Anyone with the model, the signer's public key and the receipt can recompute every step on their own machine, and because the arithmetic is bit-exact, the logits and tokens they get must match the receipt exactly.
+
+| Record | What it holds |
+| --- | --- |
+| Header | the arithmetic version (`dotproof-int/1`), SHA-256 of the checkpoint, the tokenizer and the integer model built from it, temperature (Q16.16), seed, whether BOS stops the run, the token limit and the prompt tokens |
+| Step (one per generated token) | the previous record's hash, step index, position, input token, SHA-256 of that step's logits (int32, as Gate 2 hashes them) and the token picked |
+| End | the previous record's hash, the step count and why the run stopped: BOS, the token limit or a full context |
+
+Each record's hash is SHA-256 over a fixed binary encoding that starts with a tag naming the record (`dotproof/receipt/1/step` and so on), so changing, adding, removing or reordering any record changes the end record's hash, the head. Receipts are written as JSON with every hash stored next to its record; reading a receipt recomputes them all and rejects the file if any differs, if a field is unknown, or if the format isn't `dotproof-receipt/1`.
+
+**Signatures.** The seal is two signatures over the same message (a seal tag, the key id and the head): ML-DSA-65 (FIPS 204, hedged, with context `dotproof-receipt/1`) and Ed25519 (RFC 8032). A receipt verifies only if both are valid, so forging one means breaking both: ML-DSA-65 keeps receipts safe from a future quantum computer, and Ed25519 keeps them safe if a flaw turns up in the much newer ML-DSA. The key id is SHA-256 over both public keys, so neither half can be swapped out. Both run in managed code ([BouncyCastle](https://www.bouncycastle.org/) for .NET, MIT licensed), because .NET's own ML-DSA needs OpenSSL 3.5 or recent Windows, is missing on macOS and WebAssembly, and .NET has no Ed25519. The tests pin known answers from fixed seeds that two other libraries (dilithium-py and pyca/cryptography) agree with. The two signatures add about 3.4 KB to a receipt, and the two public keys about 2 KB.
+
+**Verifying.** The verifier trusts only public keys it is given; the key inside a receipt is checked against them and never trusted by itself. It checks the key, both signatures and the chain's structure (positions, inputs, step count and stop reason must be what a real run writes), then that the model files and integer model match the header, and then replays:
+
+| Mode | Cost | Catches |
+| --- | --- | --- |
+| `none` | no model needed | any change by someone without the signing key |
+| `steps` | one forward pass over the prefix per chosen step | a false step among those chosen, even if the signer lied |
+| `full` | the same as the original run | a false step anywhere, even if the signer lied |
+
+Signatures alone show who vouched for a run; only replay shows the run is true. Spot checks are cheap enough to pick a few random steps from each receipt.
+
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp, key rotation or revocation; the signing key file is not encrypted, so keep it private (keygen makes it readable only by you on Unix). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
+
+The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- --check tests/DotProof.Kernels.Tests/gate3-golden.json   # model from the Gate 2 runner's --fetch
+dotnet run -c Release --project tools/DotProof.Gate3 -- --golden        # regenerate the golden file
+dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys
+dotnet run -c Release --project tools/DotProof.Gate3 -- record --key keys/signing-key.json --model-dir models --prompt "Once upon a time" --out story.receipt.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model-dir models story.receipt.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model-dir models --replay steps --at 0,17,-1 story.receipt.json
+```
+
+`tools/DotProof.Gate3.Wasm` builds the same runner for WebAssembly; its `run.mjs` also takes `-outdir` to copy the receipts out.
 
 ## Building
 

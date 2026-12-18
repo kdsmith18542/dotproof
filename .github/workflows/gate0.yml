@@ -43,6 +43,13 @@ jobs:
           dotnet run -c Release --project tools/DotProof.Gate2 --
           --fetch --model-dir models --require ${{ matrix.require }}
           --check tests/DotProof.Kernels.Tests/gate2-golden.json --compare-float 128
+      # Gate 3 records a sealed receipt for every Gate 2 case on every path, verifies it, checks that tampered receipts
+      # fail, and keeps the receipts so the cross-verify job can replay them on other machines.
+      - name: Gate 3, receipts and a verifier
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate3 --
+          --model-dir models --require ${{ matrix.require }}
+          --check tests/DotProof.Kernels.Tests/gate3-golden.json --receipts-out receipts-${{ matrix.os }}
       - name: Test against golden hashes
         run: dotnet test -c Release
         env:
@@ -53,8 +60,13 @@ jobs:
           name: gate0-paths-${{ matrix.os }}
           path: gate0-paths-${{ matrix.os }}.txt
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-${{ matrix.os }}
+          path: receipts-${{ matrix.os }}
+          if-no-files-found: error
 
-  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0 and Gate 2 runners for
+  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0, 2 and 3 runners for
   # browser-wasm and run it under Node.js, once in the interpreter and once compiled ahead of time (AOT), because
   # the two turn PackedSimd calls into WebAssembly SIMD differently. The xunit tests don't run on WebAssembly,
   # so --check and --sweep make the golden-hash and shape checks the tests would make.
@@ -103,11 +115,85 @@ jobs:
           -in tests/DotProof.Kernels.Tests/gate2-golden.json=/work/gate2-golden.json
           --
           --model-dir /work/models --require Scalar,PackedSimd --check /work/gate2-golden.json
+      - name: Build the Gate 3 runner for WebAssembly
+        run: dotnet publish tools/DotProof.Gate3.Wasm -c Release -p:RunAOTCompilation=${{ matrix.aot }} -o artifacts/wasm-gate3
+      - name: Run Gate 3 on WebAssembly against golden hashes
+        run: >-
+          node artifacts/wasm-gate3/wwwroot/run.mjs
+          -in models/stories260K.bin=/work/models/stories260K.bin
+          -in models/tok512.bin=/work/models/tok512.bin
+          -in tests/DotProof.Kernels.Tests/gate3-golden.json=/work/gate3-golden.json
+          -outdir /work/receipts=receipts-wasm-${{ matrix.mode }}
+          --
+          --model-dir /work/models --require Scalar,PackedSimd --check /work/gate3-golden.json --receipts-out /work/receipts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-wasm-${{ matrix.mode }}
           path: gate0-paths-wasm-${{ matrix.mode }}.txt
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-wasm-${{ matrix.mode }}
+          path: receipts-wasm-${{ matrix.mode }}
+          if-no-files-found: error
+
+  # A receipt made on one machine must verify on another. Each of these runners replays every receipt the other
+  # jobs wrote (x64, Arm64, macOS, Windows and WebAssembly), trusting only the public key that came with that set,
+  # checks that no set verifies under another set's key, and runs the keygen, record and verify commands end to end.
+  cross-verify:
+    name: cross-verify on ${{ matrix.os }}
+    needs: [cross-isa, wasm]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Download the Gate 2 model
+        run: dotnet run -c Release --project tools/DotProof.Gate2 -- --fetch --fetch-only --model-dir models
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: receipts-*
+          path: receipts
+      - name: Build the Gate 3 runner
+        run: dotnet build -c Release tools/DotProof.Gate3
+      - name: Replay every receipt from every machine
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          sets=(receipts/*/)
+          if [ ${#sets[@]} -lt 6 ]; then echo "::error::Expected receipts from 6 jobs, found ${#sets[@]}."; exit 1; fi
+          for d in "${sets[@]}"; do
+            echo "== $d"
+            gate3 verify --trust "$d/public-key.json" --model-dir models "$d"/*.receipt.json
+            gate3 verify --trust "$d/public-key.json" --model-dir models --replay steps --at 0,-1 "$d"/*.receipt.json
+          done
+      - name: A receipt doesn't verify under another machine's key
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          sets=(receipts/*/)
+          if gate3 verify --trust "${sets[0]}/public-key.json" --replay none "${sets[1]}"/*.receipt.json; then
+            echo "::error::Receipts from ${sets[1]} verified under the key from ${sets[0]}."; exit 1
+          fi
+      - name: keygen, record and verify
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          gate3 keygen --out keys
+          gate3 record --key keys/signing-key.json --model-dir models --prompt "Once upon a time" --steps 64 \
+            --temperature-q16 65536 --seed 7 --out story.receipt.json
+          gate3 verify --trust keys/public-key.json --model-dir models --verbose story.receipt.json
+          # Change the seed in the file: reading it must fail, because the stored hashes no longer match.
+          sed 's/"seed": "7"/"seed": "8"/' story.receipt.json > bad.receipt.json
+          if cmp -s story.receipt.json bad.receipt.json; then echo "::error::The edit changed nothing."; exit 1; fi
+          if gate3 verify --trust keys/public-key.json --model-dir models bad.receipt.json; then
+            echo "::error::A changed receipt verified."; exit 1
+          fi
 
   coverage:
     name: every path ran
