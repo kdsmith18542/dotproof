@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Gate 2 model files, downloaded by tools/DotProof.Gate2 --fetch
+/models/

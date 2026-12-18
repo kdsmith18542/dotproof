@@ -1,0 +1,115 @@
+using System.Security.Cryptography;
+using DotProof.Kernels;
+
+namespace DotProof.Model;
+
+/// <summary>What one generation run produced.</summary>
+/// <param name="PromptTokens">The encoded prompt, starting with BOS.</param>
+/// <param name="Tokens">The generated tokens, in order (including a final BOS if the model produced one and stopped).</param>
+/// <param name="LogitsSha256">SHA-256 of every logits vector the run produced, each as little-endian int32, in order.</param>
+public sealed record GenerationResult(int[] PromptTokens, int[] Tokens, string LogitsSha256);
+
+/// <summary>
+/// Picks the next token with integer arithmetic only: greedy (temperature 0) or sampling from a seeded generator.
+/// </summary>
+/// <remarks>
+/// Greedy takes the largest logit, the lowest token id on a tie. Sampling divides the Q16.16 logits by the
+/// temperature (Q16.16, rounded half up), takes the fixed-point softmax (Q2.30), draws a 30-bit number r from
+/// llama2.c's xorshift generator (its 32-bit output shifted right by 2) and returns the first token whose running
+/// sum of probabilities exceeds r (the last token with a nonzero probability if rounding leaves the sum short).
+/// </remarks>
+public sealed class Sampler
+{
+    /// <summary>Temperature in Q16.16; 0 means greedy.</summary>
+    public int TemperatureQ16 { get; }
+    private ulong _state;
+    private int[] _scaled = [], _probs = [];
+
+    public Sampler(int temperatureQ16 = 0, ulong seed = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(temperatureQ16);
+        if (temperatureQ16 > 0 && seed == 0) throw new ArgumentException("Sampling needs a nonzero seed.", nameof(seed));
+        (TemperatureQ16, _state) = (temperatureQ16, seed);
+    }
+
+    public int Next(ReadOnlySpan<int> logits)
+    {
+        if (TemperatureQ16 == 0) return ArgMax(logits);
+        if (_scaled.Length < logits.Length) { _scaled = new int[logits.Length]; _probs = new int[logits.Length]; }
+        Span<int> scaled = _scaled.AsSpan(0, logits.Length), probs = _probs.AsSpan(0, logits.Length);
+        for (int i = 0; i < logits.Length; i++)
+        {
+            long num = ((long)logits[i] << FixedPoint.FracBits) + (TemperatureQ16 >> 1);
+            scaled[i] = FixedPoint.Saturate(FloorDiv(num, TemperatureQ16));
+        }
+        Softmax.Apply(scaled, probs);
+        int r = (int)(NextU32() >> 2);
+        long cumulative = 0;
+        int lastNonZero = 0;
+        for (int i = 0; i < probs.Length; i++)
+        {
+            if (probs[i] == 0) continue;
+            lastNonZero = i;
+            cumulative += probs[i];
+            if (r < cumulative) return i;
+        }
+        return lastNonZero;
+    }
+
+    /// <summary>Index of the largest value; the lowest index on a tie.</summary>
+    public static int ArgMax(ReadOnlySpan<int> values)
+    {
+        int best = 0;
+        for (int i = 1; i < values.Length; i++) if (values[i] > values[best]) best = i;
+        return best;
+    }
+
+    // llama2.c's random_u32 (xorshift64*).
+    private uint NextU32()
+    {
+        _state ^= _state >> 12;
+        _state ^= _state << 25;
+        _state ^= _state >> 27;
+        return (uint)((_state * 0x2545F4914F6CDD1DUL) >> 32);
+    }
+
+    private static long FloorDiv(long a, long b) => a / b - ((a % b != 0) && ((a < 0) != (b < 0)) ? 1 : 0);
+}
+
+/// <summary>Runs a prompt and generates tokens, as llama2.c's generate does.</summary>
+public static class Generator
+{
+    /// <summary>
+    /// Runs the prompt as one batch, then generates up to <paramref name="maxNewTokens"/> tokens one at a time.
+    /// Stops early when the model produces BOS (as llama2.c does) unless <paramref name="stopAtBos"/> is false,
+    /// and at the model's context length.
+    /// </summary>
+    /// <param name="batchedPrefill">
+    /// True runs the prompt as one batch; false runs it one token at a time. Both give the same bits, which Gate 2 checks.
+    /// </param>
+    public static GenerationResult Run(Transformer model, int[] promptTokens, int maxNewTokens, Sampler sampler, bool stopAtBos = true,
+        bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxNewTokens);
+        if (promptTokens.Length == 0) throw new ArgumentException("The prompt needs at least one token (BOS).", nameof(promptTokens));
+        int seqLen = model.Model.Config.SeqLen;
+        var logits = new int[model.Model.Config.VocabSize];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var generated = new List<int>();
+
+        if (batchedPrefill) model.Forward(promptTokens, 0, logits);
+        else for (int p = 0; p < promptTokens.Length; p++) model.Forward(promptTokens.AsSpan(p, 1), p, logits);
+        int pos = promptTokens.Length;
+        while (true)
+        {
+            QuantizedModel.AppendInts(hash, logits);
+            onLogits?.Invoke(generated.Count, logits);
+            int next = sampler.Next(logits);
+            generated.Add(next);
+            if ((stopAtBos && next == Tokenizer.Bos) || generated.Count >= maxNewTokens || pos >= seqLen) break;
+            model.Forward([next], pos, logits);
+            pos++;
+        }
+        return new GenerationResult(promptTokens, [.. generated], Convert.ToHexStringLower(hash.GetHashAndReset()));
+    }
+}

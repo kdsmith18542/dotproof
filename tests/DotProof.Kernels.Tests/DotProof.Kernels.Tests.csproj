@@ -15,11 +15,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DotProof.Kernels\DotProof.Kernels.csproj" />
+    <ProjectReference Include="..\..\src\DotProof.Model\DotProof.Model.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="gate0-golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate1-golden.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="gate2-golden.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

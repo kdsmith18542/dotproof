@@ -1,0 +1,130 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+
+namespace DotProof.Model;
+
+/// <summary>An int8 weight matrix [rows, cols] with one scale per row (round(s × 2^48), s = max|row| / 127).</summary>
+public sealed class QuantMatrix
+{
+    public int Rows { get; }
+    public int Cols { get; }
+
+    /// <summary>Row-major int8 values; this is the transposed-B operand of <see cref="Kernels.Int8MatMul"/>.</summary>
+    public sbyte[] Values { get; }
+
+    /// <summary>Per-row scale, raw / 2^<see cref="ExactQuant.ScaleBits"/>.</summary>
+    public long[] Scales { get; }
+
+    public QuantMatrix(int rows, int cols, sbyte[] values, long[] scales)
+    {
+        if (values.Length != (long)rows * cols || scales.Length != rows) throw new ArgumentException("Sizes do not match.");
+        (Rows, Cols, Values, Scales) = (rows, cols, values, scales);
+    }
+
+    /// <summary>Quantizes one [rows, cols] slice of float32 bits.</summary>
+    public static QuantMatrix FromFloatBits(ReadOnlySpan<uint> bits, int rows, int cols)
+    {
+        var values = new sbyte[rows * cols];
+        var scales = new long[rows];
+        for (int r = 0; r < rows; r++)
+        {
+            scales[r] = ExactQuant.QuantizeRow(bits.Slice(r * cols, cols), values.AsSpan(r * cols, cols));
+        }
+        return new QuantMatrix(rows, cols, values, scales);
+    }
+}
+
+/// <summary>One transformer block's weights.</summary>
+public sealed record QuantLayer(int[] AttNorm, QuantMatrix Wq, QuantMatrix Wk, QuantMatrix Wv, QuantMatrix Wo,
+    int[] FfnNorm, QuantMatrix W1, QuantMatrix W2, QuantMatrix W3);
+
+/// <summary>
+/// A Llama 2 style model with int8 weight matrices and Q16.16 norm gains, built from a float32 checkpoint
+/// with integer-only rounding (<see cref="ExactQuant"/>), so it is the same on every machine.
+/// </summary>
+public sealed class QuantizedModel
+{
+    public ModelConfig Config { get; }
+
+    /// <summary>Token embedding [vocab, dim]; looked up and scaled to Q16.16 for the input.</summary>
+    public QuantMatrix Embedding { get; }
+    public IReadOnlyList<QuantLayer> Layers { get; }
+    public int[] FinalNorm { get; }
+
+    /// <summary>Output projection [vocab, dim]; the same object as <see cref="Embedding"/> when the checkpoint shares them.</summary>
+    public QuantMatrix Classifier { get; }
+
+    private QuantizedModel(ModelConfig config, QuantMatrix embedding, QuantLayer[] layers, int[] finalNorm, QuantMatrix classifier)
+    {
+        (Config, Embedding, Layers, FinalNorm, Classifier) = (config, embedding, layers, finalNorm, classifier);
+    }
+
+    /// <summary>Quantizes a float32 checkpoint.</summary>
+    public static QuantizedModel FromCheckpoint(Llama2Checkpoint ck)
+    {
+        ModelConfig c = ck.Config;
+        int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
+        var layers = new QuantLayer[c.Layers];
+        for (int l = 0; l < c.Layers; l++)
+        {
+            layers[l] = new QuantLayer(
+                Gains(ck.RmsAtt.AsSpan(l * dim, dim)),
+                QuantMatrix.FromFloatBits(ck.Wq.AsSpan(l * dim * dim, dim * dim), dim, dim),
+                QuantMatrix.FromFloatBits(ck.Wk.AsSpan(l * kv * dim, kv * dim), kv, dim),
+                QuantMatrix.FromFloatBits(ck.Wv.AsSpan(l * kv * dim, kv * dim), kv, dim),
+                QuantMatrix.FromFloatBits(ck.Wo.AsSpan(l * dim * dim, dim * dim), dim, dim),
+                Gains(ck.RmsFfn.AsSpan(l * dim, dim)),
+                QuantMatrix.FromFloatBits(ck.W1.AsSpan(l * hid * dim, hid * dim), hid, dim),
+                QuantMatrix.FromFloatBits(ck.W2.AsSpan(l * dim * hid, dim * hid), dim, hid),
+                QuantMatrix.FromFloatBits(ck.W3.AsSpan(l * hid * dim, hid * dim), hid, dim));
+        }
+        QuantMatrix embedding = QuantMatrix.FromFloatBits(ck.TokenEmbedding, c.VocabSize, dim);
+        QuantMatrix classifier = c.SharedClassifier ? embedding : QuantMatrix.FromFloatBits(ck.Classifier, c.VocabSize, dim);
+        return new QuantizedModel(c, embedding, layers, Gains(ck.RmsFinal), classifier);
+    }
+
+    private static int[] Gains(ReadOnlySpan<uint> bits)
+    {
+        var g = new int[bits.Length];
+        for (int i = 0; i < g.Length; i++) g[i] = ExactQuant.ToFixed(bits[i], Kernels.FixedPoint.FracBits);
+        return g;
+    }
+
+    /// <summary>
+    /// SHA-256 of every integer the model runs on, in a fixed order: the config, then for the embedding,
+    /// each layer (attention gains, wq, wk, wv, wo, FFN gains, w1, w2, w3), the final gains and the classifier,
+    /// each matrix as its int8 values followed by its int64 scales, all little-endian. Identical on every machine.
+    /// </summary>
+    public string Sha256()
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        ModelConfig c = Config;
+        AppendInts(h, [c.Dim, c.HiddenDim, c.Layers, c.Heads, c.KvHeads, c.VocabSize, c.SeqLen, c.SharedClassifier ? 1 : 0]);
+        Append(h, Embedding);
+        foreach (QuantLayer l in Layers)
+        {
+            AppendInts(h, l.AttNorm);
+            Append(h, l.Wq); Append(h, l.Wk); Append(h, l.Wv); Append(h, l.Wo);
+            AppendInts(h, l.FfnNorm);
+            Append(h, l.W1); Append(h, l.W2); Append(h, l.W3);
+        }
+        AppendInts(h, FinalNorm);
+        Append(h, Classifier);
+        return Convert.ToHexStringLower(h.GetHashAndReset());
+    }
+
+    private static void Append(IncrementalHash h, QuantMatrix m)
+    {
+        h.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(m.Values.AsSpan()));
+        var buf = new byte[8 * m.Scales.Length];
+        for (int i = 0; i < m.Scales.Length; i++) BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(8 * i), m.Scales[i]);
+        h.AppendData(buf);
+    }
+
+    internal static void AppendInts(IncrementalHash h, ReadOnlySpan<int> values)
+    {
+        var buf = new byte[4 * values.Length];
+        for (int i = 0; i < values.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4 * i), values[i]);
+        h.AppendData(buf);
+    }
+}
