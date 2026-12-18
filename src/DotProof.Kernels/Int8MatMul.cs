@@ -70,6 +70,12 @@ public static class Int8MatMul
         if (c.Length < (long)m * n) throw new ArgumentException("C is smaller than M×N.", nameof(c));
         if (!IsSupported(path)) throw new PlatformNotSupportedException($"{path} is not supported on this machine.");
 
+        if (path == IsaPath.AvxVnni)
+        {
+            MultiplyAvxVnni(a, bT, c, m, n, k);
+            return;
+        }
+
         for (int i = 0; i < m; i++)
         {
             ReadOnlySpan<sbyte> row = a.Slice(i * k, k);
@@ -123,27 +129,70 @@ public static class Int8MatMul
         return DotScalar(x, y, i, Vector256.Sum(acc));
     }
 
-    // vpdpbusd multiplies unsigned bytes by signed bytes. (x + 128) as an unsigned byte is x XOR 0x80,
-    // so dpbusd(x ^ 0x80, y) = x·y + 128·Σy. The correction term 128·Σy is computed with a second
-    // dpbusd against a vector of 0x80 bytes and subtracted. Both accumulators may wrap; the
-    // difference is still exact (see the class remarks).
+    // vpdpbusd multiplies unsigned bytes by signed bytes. (y + 128) as an unsigned byte is y XOR 0x80,
+    // so dpbusd(y ^ 0x80, x) = x·y + 128·Σx. The correction 128·Σx depends only on x, so Multiply
+    // computes it once per row of A and reuses it for every column, leaving one dpbusd per 32 bytes
+    // in the inner loop. Both sums may wrap; the difference is still exact (see the class remarks).
+    // Only the first VnniLength(k) elements go through the vector loop; the rest use DotScalar.
     private static int DotAvxVnni(ReadOnlySpan<sbyte> x, ReadOnlySpan<sbyte> y)
     {
         ref sbyte px = ref MemoryMarshal.GetReference(x);
-        ref sbyte py = ref MemoryMarshal.GetReference(y);
+        int vlen = VnniLength(x.Length);
+        int vectorPart = unchecked(VnniBiasedSum(ref px, ref MemoryMarshal.GetReference(y), vlen) - VnniCorrection(ref px, vlen));
+        return DotScalar(x, y, vlen, vectorPart);
+    }
+
+    private static void MultiplyAvxVnni(ReadOnlySpan<sbyte> a, ReadOnlySpan<sbyte> bT, Span<int> c, int m, int n, int k)
+    {
+        int vlen = VnniLength(k);
+        for (int i = 0; i < m; i++)
+        {
+            ReadOnlySpan<sbyte> row = a.Slice(i * k, k);
+            ref sbyte pa = ref MemoryMarshal.GetReference(row);
+            int correction = VnniCorrection(ref pa, vlen);
+            for (int j = 0; j < n; j++)
+            {
+                ReadOnlySpan<sbyte> col = bT.Slice(j * k, k);
+                int vectorPart = unchecked(VnniBiasedSum(ref pa, ref MemoryMarshal.GetReference(col), vlen) - correction);
+                c[i * n + j] = DotScalar(row, col, vlen, vectorPart);
+            }
+        }
+    }
+
+    // Length covered by the vector loops: K rounded down to a multiple of 32.
+    private static int VnniLength(int length) => length & ~31;
+
+    // Σ (y[i] ^ 0x80) × x[i] over the first vlen elements, wrapping. vlen must be a multiple of 32.
+    // Four accumulators let independent vpdpbusd instructions overlap instead of waiting on one chain.
+    private static int VnniBiasedSum(ref sbyte px, ref sbyte py, int vlen)
+    {
+        Vector256<byte> bias = Vector256.Create((byte)0x80);
+        Vector256<int> acc0 = Vector256<int>.Zero, acc1 = Vector256<int>.Zero, acc2 = Vector256<int>.Zero, acc3 = Vector256<int>.Zero;
+        int i = 0;
+        for (; i <= vlen - 128; i += 128)
+        {
+            acc0 = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc0, Vector256.LoadUnsafe(ref py, (nuint)i).AsByte() ^ bias, Vector256.LoadUnsafe(ref px, (nuint)i));
+            acc1 = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc1, Vector256.LoadUnsafe(ref py, (nuint)(i + 32)).AsByte() ^ bias, Vector256.LoadUnsafe(ref px, (nuint)(i + 32)));
+            acc2 = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc2, Vector256.LoadUnsafe(ref py, (nuint)(i + 64)).AsByte() ^ bias, Vector256.LoadUnsafe(ref px, (nuint)(i + 64)));
+            acc3 = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc3, Vector256.LoadUnsafe(ref py, (nuint)(i + 96)).AsByte() ^ bias, Vector256.LoadUnsafe(ref px, (nuint)(i + 96)));
+        }
+        for (; i < vlen; i += 32)
+        {
+            acc0 = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc0, Vector256.LoadUnsafe(ref py, (nuint)i).AsByte() ^ bias, Vector256.LoadUnsafe(ref px, (nuint)i));
+        }
+        return Vector256.Sum((acc0 + acc1) + (acc2 + acc3));
+    }
+
+    // 128 × Σ x[i] over the first vlen elements, wrapping: the term VnniBiasedSum adds on top of x·y.
+    private static int VnniCorrection(ref sbyte px, int vlen)
+    {
         Vector256<byte> bias = Vector256.Create((byte)0x80);
         Vector256<int> acc = Vector256<int>.Zero;
-        Vector256<int> correction = Vector256<int>.Zero;
-        int i = 0;
-        for (; i <= x.Length - 32; i += 32)
+        for (int i = 0; i < vlen; i += 32)
         {
-            Vector256<byte> ux = Vector256.LoadUnsafe(ref px, (nuint)i).AsByte() ^ bias;
-            Vector256<sbyte> vy = Vector256.LoadUnsafe(ref py, (nuint)i);
-            acc = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc, ux, vy);
-            correction = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(correction, bias, vy);
+            acc = System.Runtime.Intrinsics.X86.AvxVnni.MultiplyWideningAndAdd(acc, bias, Vector256.LoadUnsafe(ref px, (nuint)i));
         }
-        int vectorPart = unchecked(Vector256.Sum(acc) - Vector256.Sum(correction));
-        return DotScalar(x, y, i, vectorPart);
+        return Vector256.Sum(acc);
     }
 
     // Widening multiply gives int16 products (at most 16384 in magnitude, so no overflow), then
