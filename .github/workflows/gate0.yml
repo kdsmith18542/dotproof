@@ -29,8 +29,8 @@ jobs:
             require: Scalar,Avx2
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 11.0.x
       - name: Show CPU paths and throughput
@@ -39,7 +39,7 @@ jobs:
         run: dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
       - name: Test against golden hashes
         run: dotnet test -c Release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-${{ matrix.os }}
           path: gate0-paths-${{ matrix.os }}.txt
@@ -63,11 +63,11 @@ jobs:
     env:
       DOTNET_INSTALL_DIR: ${{ github.workspace }}/../dotnet
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 11.0.x
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Install the WebAssembly workload
@@ -82,7 +82,7 @@ jobs:
           --
           --require Scalar,PackedSimd --paths-file /work/paths.txt
           --check /work/gate0-golden.json --sweep
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-wasm-${{ matrix.mode }}
           path: gate0-paths-wasm-${{ matrix.mode }}.txt
@@ -93,7 +93,7 @@ jobs:
     needs: [cross-isa, wasm]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gate0-paths-*
           path: paths
@@ -108,7 +108,9 @@ jobs:
           echo "| Path | Ran on |" >> "$GITHUB_STEP_SUMMARY"
           echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
           for p in $(cut -f1 "${files[@]}" | sort -u); do
-            ran=$(grep -lx "${p}"$'\t'"supported" "${files[@]}" | sed 's|^paths/gate0-paths-||; s|\.txt$||' | paste -sd, -)
+            # grep exits 1 when no runner had the path; "|| true" keeps -e/pipefail from ending the step
+            # there, so the warning branches below can run.
+            ran=$({ grep -lx "${p}"$'\t'"supported" "${files[@]}" || true; } | sed 's|^paths/gate0-paths-||; s|\.txt$||' | paste -sd, -)
             echo "| $p | ${ran:-none} |" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$ran" ]; then
               echo "$p ran on: $ran"
