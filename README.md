@@ -18,7 +18,7 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 
 ## Gate 0
 
-`Int8MatMul` computes `C[M,N] = A[M,K] x B[K,N]` with int8 inputs and exact int32 outputs on five paths:
+`Int8MatMul` computes `C[M,N] = A[M,K] x B[K,N]` with int8 inputs and exact int32 outputs on six paths:
 
 | Path | Hardware | Method |
 | --- | --- | --- |
@@ -27,12 +27,13 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 | AvxVnni | x64 with AVX-VNNI | `vpdpbusd` on `x XOR 0x80`, minus a `128 x sum(y)` correction |
 | AdvSimd | Arm64 | widening multiply, pairwise widening add |
 | ArmDot | Arm64 with dot product | `sdot` |
+| Avx512Vnni | x64 with AVX-512 VNNI, .NET 11 or later | 512-bit `vpdpbusd`, same offset and correction as AvxVnni; the last partial 64-byte step is done in-vector with the already-counted bytes of A zeroed |
 
 Results are exact for K up to 131,071 (`K x 128 x 128 < 2^31`).
 
 The vector paths work in blocks: each step computes a 2 x 4 tile of C from 4 KiB slices of K, so rows are loaded once per tile instead of once per output and stay in cache. `Multiply` has an overload with `maxThreads` that splits C into tiles across up to that many threads (the default is the calling thread only; small multiplies stay on one thread). Each output is computed whole by one thread, and integer sums are exact, so the result is bit-identical to Scalar for any thread count and any scheduling. Scalar stays the plain reference loop.
 
-`tests/DotProof.Kernels.Tests/gate0-golden.json` holds SHA-256 hashes of the scalar results. CI runs every supported path on x64 Linux, Arm64 Linux, macOS (Apple silicon) and Windows, and checks each one against the same hashes. Each CI machine must have the paths its architecture always has (`--require`), and a final job checks that all five paths ran somewhere. AVX-VNNI depends on which x64 CPU the runner gets, so if no runner had it, that job warns instead of failing.
+`tests/DotProof.Kernels.Tests/gate0-golden.json` holds SHA-256 hashes of the scalar results. CI runs every supported path on x64 Linux, Arm64 Linux, macOS (Apple silicon) and Windows, and checks each one against the same hashes. Each CI machine must have the paths its architecture always has (`--require`), and a final job checks that all six paths ran somewhere. AVX-VNNI and AVX-512 VNNI depend on which x64 CPU the runner gets, so if no runner had one of them, that job warns instead of failing.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate0           # hashes per path + throughput

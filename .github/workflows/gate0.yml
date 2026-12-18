@@ -16,8 +16,8 @@ jobs:
       matrix:
         # require: paths this runner's architecture always has. The job fails if one is missing,
         # because the tests would otherwise skip it and still pass.
-        # AVX-VNNI depends on which x64 CPU the runner gets, so it isn't required per job;
-        # the coverage job below checks that it ran somewhere.
+        # AVX-VNNI and AVX-512 VNNI depend on which x64 CPU the runner gets, so they aren't required
+        # per job; the coverage job below checks that each ran somewhere.
         include:
           - os: ubuntu-24.04
             require: Scalar,Avx2
@@ -71,6 +71,8 @@ jobs:
               echo "$p ran on: $ran"
             elif [ "$p" = "AvxVnni" ]; then
               echo "::warning::AvxVnni did not run: no x64 runner in this run had AVX-VNNI. Re-run to check it."
+            elif [ "$p" = "Avx512Vnni" ]; then
+              echo "::warning::Avx512Vnni did not run: no x64 runner in this run had AVX-512 VNNI. Re-run to check it."
             else
               echo "::error::$p did not run on any runner."
               status=1

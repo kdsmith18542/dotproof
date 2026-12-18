@@ -71,13 +71,15 @@ public class Gate0Tests
         }
     }
 
-    // Shapes around the 2×4 tile, the 64-row × 256-column work item and the 4096-byte K block,
+    // Shapes around the 2×4 tile, each path's vector step, the 64-row × 256-column work item and the 4096-byte K block,
     // plus empty ones. The last few are large enough to be split across threads.
     public static TheoryData<int, int, int> BlockingShapes() => new()
     {
         { 0, 5, 10 }, { 5, 0, 10 }, { 4, 4, 0 }, { 1, 1, 1 }, { 2, 4, 16 }, { 3, 5, 17 },
         { 1, 257, 33 }, { 65, 7, 4097 }, { 5, 9, 8223 }, { 130, 300, 40 },
         { 64, 256, 4096 }, { 65, 257, 4127 }, { 1, 1000, 5000 }, { 70, 520, 300 }, { 128, 512, 256 },
+        // Around the 64-byte AVX-512 step and its 256-byte unrolled dot product.
+        { 3, 5, 63 }, { 2, 4, 64 }, { 3, 7, 65 }, { 1, 3, 255 }, { 1, 3, 319 }, { 66, 300, 4160 }, { 3, 6, 4100 },
     };
 
     [Theory]

@@ -22,6 +22,11 @@ public enum IsaPath
     AdvSimd,
     /// <summary>Arm64 dot-product extension (sdot).</summary>
     ArmDot,
+    /// <summary>
+    /// x86 AVX-512 VNNI (512-bit vpdpbusd) with the same +128 offset and correction as <see cref="AvxVnni"/>.
+    /// Needs .NET 11 or later (AvxVnni.V512); on older runtimes it is never supported.
+    /// </summary>
+    Avx512Vnni,
 }
 
 /// <summary>
@@ -50,7 +55,7 @@ public static class Int8MatMul
     // A work item is up to RowBlock rows by ColBlock columns of C; its KBlock-wide slice of Bᵀ
     // (ColBlock × KBlock = 1 MiB) is reused by every row pair and stays in L2.
     // These sizes only affect speed, never the result.
-    private const int KBlock = 4096;   // multiple of every path's vector step
+    private const int KBlock = 4096;   // multiple of every path's vector step (64 at most)
     private const int RowBlock = 64;   // even
     private const int ColBlock = 256;  // multiple of 4
 
@@ -65,8 +70,15 @@ public static class Int8MatMul
         IsaPath.AvxVnni => System.Runtime.Intrinsics.X86.AvxVnni.IsSupported,
         IsaPath.AdvSimd => System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported,
         IsaPath.ArmDot => Dp.IsSupported,
+        IsaPath.Avx512Vnni => Avx512VnniSupported,
         _ => false,
     };
+
+#if NET11_0_OR_GREATER
+    private static bool Avx512VnniSupported => System.Runtime.Intrinsics.X86.AvxVnni.V512.IsSupported;
+#else
+    private static bool Avx512VnniSupported => false;
+#endif
 
     /// <summary>All paths that can run on this machine.</summary>
     public static IReadOnlyList<IsaPath> SupportedPaths() =>
@@ -111,6 +123,9 @@ public static class Int8MatMul
             case IsaPath.AvxVnni: MultiplyTiled<AvxVnniKernel>(a, bT, c, m, n, k, maxThreads); break;
             case IsaPath.AdvSimd: MultiplyTiled<AdvSimdKernel>(a, bT, c, m, n, k, maxThreads); break;
             case IsaPath.ArmDot: MultiplyTiled<ArmDotKernel>(a, bT, c, m, n, k, maxThreads); break;
+#if NET11_0_OR_GREATER
+            case IsaPath.Avx512Vnni: MultiplyTiled<Avx512VnniKernel>(a, bT, c, m, n, k, maxThreads); break;
+#endif
             default: throw new ArgumentOutOfRangeException(nameof(path));
         }
     }
@@ -128,6 +143,9 @@ public static class Int8MatMul
             IsaPath.AvxVnni => DotVector<AvxVnniKernel>(x, y),
             IsaPath.AdvSimd => DotVector<AdvSimdKernel>(x, y),
             IsaPath.ArmDot => DotVector<ArmDotKernel>(x, y),
+#if NET11_0_OR_GREATER
+            IsaPath.Avx512Vnni => DotVector<Avx512VnniKernel>(x, y),
+#endif
             _ => throw new ArgumentOutOfRangeException(nameof(path)),
         };
     }
@@ -157,7 +175,7 @@ public static class Int8MatMul
     private static int DotVector<TK>(ReadOnlySpan<sbyte> x, ReadOnlySpan<sbyte> y) where TK : struct, ITileKernel
     {
         ref sbyte px = ref MemoryMarshal.GetReference(x);
-        int vlen = x.Length & ~(TK.Step - 1);
+        int vlen = VectorLength<TK>(x.Length);
         int vectorPart = unchecked(TK.Dot(ref px, ref MemoryMarshal.GetReference(y), vlen) - TK.Correction(ref px, vlen));
         return DotScalar(x, y, vlen, vectorPart);
     }
@@ -209,10 +227,16 @@ public static class Int8MatMul
         }
     }
 
+    // The part of K the vector methods cover; the rest is added by the scalar loop. Most kernels cover K
+    // rounded down to a multiple of Step. A kernel that handles tails covers all of K once K is at least
+    // one step, because its last step may reach back into bytes of the same row (see ITileKernel).
+    private static int VectorLength<TK>(int k) where TK : struct, ITileKernel =>
+        TK.HandlesTail ? (k >= TK.Step ? k : 0) : k & ~(TK.Step - 1);
+
     private static long Items(int m, int n, int rows, int cols) => (long)((m + rows - 1) / rows) * ((n + cols - 1) / cols);
 
     // Computes rows [i0, i1) × columns [j0, j1) of C completely.
-    // The vector part of K (rounded down to the kernel's step) is done in KBlock slices: the first
+    // The vector part of K (see VectorLength) is done in KBlock slices: the first
     // slice stores into C and later slices add to it. Tiles are 2 rows × 4 columns; a leftover row
     // uses 1 × 4 tiles and leftover columns use single dot products. Then each output gets the
     // kernel's per-row correction (VNNI only) and the scalar tail. All sums wrap, and the final
@@ -221,7 +245,7 @@ public static class Int8MatMul
     private static void MultiplyBlock<TK>(ReadOnlySpan<sbyte> a, ReadOnlySpan<sbyte> bT, Span<int> c, int n, int k, int i0, int i1, int j0, int j1)
         where TK : struct, ITileKernel
     {
-        int vlen = k & ~(TK.Step - 1);
+        int vlen = VectorLength<TK>(k);
         ref sbyte ra = ref MemoryMarshal.GetReference(a);
         ref sbyte rb = ref MemoryMarshal.GetReference(bT);
         ref int rc = ref MemoryMarshal.GetReference(c);
@@ -291,7 +315,8 @@ public static class Int8MatMul
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Put(ref int dst, int value, bool first) => dst = first ? value : unchecked(dst + value);
 
-    // One vector path. Every method covers len elements, a multiple of Step, and its sums may wrap.
+    // One vector path. Every method covers len elements, a multiple of Step unless HandlesTail is true,
+    // and its sums may wrap.
     // The loop methods are marked AggressiveOptimization so they are compiled fully optimized on first
     // use; otherwise a short run spends most of its time in the unoptimized first-tier code.
     // Dot and the tiles may return a biased sum; Correction(a row of A) is subtracted from each
@@ -300,6 +325,13 @@ public static class Int8MatMul
     {
         // Bytes consumed per vector step. A power of two that divides KBlock.
         static abstract int Step { get; }
+
+        // True if the methods also take a len that is not a multiple of Step. They then finish with one
+        // step over the Step bytes that end at element len, with the bytes of A they already counted set
+        // to zero, so they read up to Step - 1 bytes before the start of each row slice. The driver only
+        // passes such a len for the last slice of a row, where kb + len = K ≥ Step, so those bytes are
+        // earlier bytes of the same row.
+        static abstract bool HandlesTail { get; }
 
         // Σ x[i] × y[i] over len elements (biased for VNNI).
         static abstract int Dot(ref sbyte x, ref sbyte y, int len);
@@ -321,6 +353,7 @@ public static class Int8MatMul
     private readonly struct Avx2Kernel : ITileKernel
     {
         public static int Step => 16;
+        public static bool HandlesTail => false;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector256<short> Load(ref sbyte p, int i) =>
@@ -389,6 +422,7 @@ public static class Int8MatMul
     private readonly struct AvxVnniKernel : ITileKernel
     {
         public static int Step => 32;
+        public static bool HandlesTail => false;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector256<int> Mad(Vector256<int> acc, Vector256<byte> biasedB, Vector256<sbyte> a) =>
@@ -472,11 +506,155 @@ public static class Int8MatMul
         }
     }
 
+#if NET11_0_OR_GREATER
+    // The AvxVnni method at twice the width: vpdpbusd on 64 bytes at a time, B biased by XOR 0x80,
+    // and 128·Σa subtracted once per row of A. Sums may wrap, and the final difference is exact as for AvxVnni.
+    // A 64-byte step would leave up to 63 bytes per output to the scalar loop, so this kernel handles the
+    // tail itself: it loads the 64 bytes that end at the last element and zeroes the bytes of A that the
+    // full steps already counted. A zero byte of A adds nothing to a biased product or to the correction,
+    // whatever the matching byte of B is, so the result is unchanged and no load goes past the row.
+    private readonly struct Avx512VnniKernel : ITileKernel
+    {
+        public static int Step => 64;
+        public static bool HandlesTail => true;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<int> Mad(Vector512<int> acc, Vector512<byte> biasedB, Vector512<sbyte> a) =>
+            System.Runtime.Intrinsics.X86.AvxVnni.V512.MultiplyWideningAndAdd(acc, biasedB, a);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<byte> Bias(Vector512<sbyte> b) => b.AsByte() ^ Vector512.Create((byte)0x80);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<sbyte> Load(ref sbyte p, int i) => Vector512.LoadUnsafe(ref p, (nuint)i);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<byte> LoadB(ref sbyte p, int i) => Bias(Load(ref p, i));
+
+        // The 64 bytes that end at element len (len ≥ 64 counting the bytes before p; see HandlesTail).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<sbyte> LoadLast(ref sbyte p, int len) => Vector512.LoadUnsafe(ref Unsafe.Add(ref p, (nint)len - 64));
+
+        // Keeps the last rem bytes of a vector (1 ≤ rem ≤ 63) and zeroes the others.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<sbyte> TailMask(int rem) =>
+            Vector512.GreaterThanOrEqual(Vector512<byte>.Indices, Vector512.Create((byte)(64 - rem))).AsSByte();
+
+        // Four accumulators let independent vpdpbusd instructions overlap instead of waiting on one chain.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static int Dot(ref sbyte x, ref sbyte y, int len)
+        {
+            int full = len & ~63;
+            Vector512<int> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
+            int i = 0;
+            for (; i <= full - 256; i += 256)
+            {
+                acc0 = Mad(acc0, LoadB(ref y, i), Load(ref x, i));
+                acc1 = Mad(acc1, LoadB(ref y, i + 64), Load(ref x, i + 64));
+                acc2 = Mad(acc2, LoadB(ref y, i + 128), Load(ref x, i + 128));
+                acc3 = Mad(acc3, LoadB(ref y, i + 192), Load(ref x, i + 192));
+            }
+            for (; i < full; i += 64)
+            {
+                acc0 = Mad(acc0, LoadB(ref y, i), Load(ref x, i));
+            }
+            if (full != len)
+            {
+                acc1 = Mad(acc1, Bias(LoadLast(ref y, len)), LoadLast(ref x, len) & TailMask(len - full));
+            }
+            return Vector512.Sum((acc0 + acc1) + (acc2 + acc3));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Tile2x4(ref sbyte a0, ref sbyte a1, ref sbyte b, nint ldb, int len, ref int t)
+        {
+            ref sbyte b1 = ref Unsafe.Add(ref b, ldb);
+            ref sbyte b2 = ref Unsafe.Add(ref b1, ldb);
+            ref sbyte b3 = ref Unsafe.Add(ref b2, ldb);
+            int full = len & ~63;
+            Vector512<int> c00 = default, c01 = default, c02 = default, c03 = default;
+            Vector512<int> c10 = default, c11 = default, c12 = default, c13 = default;
+            for (int i = 0; i < full; i += 64)
+            {
+                Vector512<sbyte> x0 = Load(ref a0, i), x1 = Load(ref a1, i);
+                Vector512<byte> y = LoadB(ref b, i);
+                c00 = Mad(c00, y, x0); c10 = Mad(c10, y, x1);
+                y = LoadB(ref b1, i);
+                c01 = Mad(c01, y, x0); c11 = Mad(c11, y, x1);
+                y = LoadB(ref b2, i);
+                c02 = Mad(c02, y, x0); c12 = Mad(c12, y, x1);
+                y = LoadB(ref b3, i);
+                c03 = Mad(c03, y, x0); c13 = Mad(c13, y, x1);
+            }
+            if (full != len)
+            {
+                Vector512<sbyte> mask = TailMask(len - full);
+                Vector512<sbyte> x0 = LoadLast(ref a0, len) & mask, x1 = LoadLast(ref a1, len) & mask;
+                Vector512<byte> y = Bias(LoadLast(ref b, len));
+                c00 = Mad(c00, y, x0); c10 = Mad(c10, y, x1);
+                y = Bias(LoadLast(ref b1, len));
+                c01 = Mad(c01, y, x0); c11 = Mad(c11, y, x1);
+                y = Bias(LoadLast(ref b2, len));
+                c02 = Mad(c02, y, x0); c12 = Mad(c12, y, x1);
+                y = Bias(LoadLast(ref b3, len));
+                c03 = Mad(c03, y, x0); c13 = Mad(c13, y, x1);
+            }
+            Store8(ref t, c00, c01, c02, c03, c10, c11, c12, c13);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Tile1x4(ref sbyte a0, ref sbyte b, nint ldb, int len, ref int t)
+        {
+            ref sbyte b1 = ref Unsafe.Add(ref b, ldb);
+            ref sbyte b2 = ref Unsafe.Add(ref b1, ldb);
+            ref sbyte b3 = ref Unsafe.Add(ref b2, ldb);
+            int full = len & ~63;
+            Vector512<int> c0 = default, c1 = default, c2 = default, c3 = default;
+            for (int i = 0; i < full; i += 64)
+            {
+                Vector512<sbyte> x = Load(ref a0, i);
+                c0 = Mad(c0, LoadB(ref b, i), x);
+                c1 = Mad(c1, LoadB(ref b1, i), x);
+                c2 = Mad(c2, LoadB(ref b2, i), x);
+                c3 = Mad(c3, LoadB(ref b3, i), x);
+            }
+            if (full != len)
+            {
+                Vector512<sbyte> x = LoadLast(ref a0, len) & TailMask(len - full);
+                c0 = Mad(c0, Bias(LoadLast(ref b, len)), x);
+                c1 = Mad(c1, Bias(LoadLast(ref b1, len)), x);
+                c2 = Mad(c2, Bias(LoadLast(ref b2, len)), x);
+                c3 = Mad(c3, Bias(LoadLast(ref b3, len)), x);
+            }
+            Store4(ref t, c0, c1, c2, c3);
+        }
+
+        // 128 × Σ a[i], wrapping: the term the biased sums add on top of a·b.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static int Correction(ref sbyte a, int len)
+        {
+            int full = len & ~63;
+            Vector512<byte> bias = Vector512.Create((byte)0x80);
+            Vector512<int> acc = Vector512<int>.Zero;
+            for (int i = 0; i < full; i += 64)
+            {
+                acc = Mad(acc, bias, Load(ref a, i));
+            }
+            if (full != len)
+            {
+                acc = Mad(acc, bias, LoadLast(ref a, len) & TailMask(len - full));
+            }
+            return Vector512.Sum(acc);
+        }
+    }
+#endif
+
     // Widening multiply gives int16 products (at most 16384 in magnitude, so no overflow), then
     // pairwise widening add folds them into int32 lanes.
     private readonly struct AdvSimdKernel : ITileKernel
     {
         public static int Step => 16;
+        public static bool HandlesTail => false;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector128<int> Mad(Vector128<int> acc, Vector128<sbyte> x, Vector128<sbyte> y)
@@ -541,6 +719,7 @@ public static class Int8MatMul
     private readonly struct ArmDotKernel : ITileKernel
     {
         public static int Step => 16;
+        public static bool HandlesTail => false;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector128<int> Mad(Vector128<int> acc, Vector128<sbyte> x, Vector128<sbyte> y) => Dp.DotProduct(acc, x, y);
@@ -616,6 +795,7 @@ public static class Int8MatMul
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Sum<TV>(TV v) where TV : struct
     {
+        if (typeof(TV) == typeof(Vector512<int>)) return Vector512.Sum(Unsafe.As<TV, Vector512<int>>(ref v));
         if (typeof(TV) == typeof(Vector256<int>)) return Vector256.Sum(Unsafe.As<TV, Vector256<int>>(ref v));
         return Vector128.Sum(Unsafe.As<TV, Vector128<int>>(ref v));
     }
