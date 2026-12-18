@@ -64,7 +64,7 @@ foreach (Gate0Case c in Gate0Case.All)
     }
 }
 
-// Throughput: one 64 x 4096 by 4096 x 64 multiply per path, repeated.
+// Throughput: one 64 x 4096 by 4096 x 64 multiply per path, repeated, on one thread and on every core.
 const int m = 64, n = 64, k = 4096, reps = 20;
 var rng = new SplitMix64(42);
 var a = new sbyte[m * k];
@@ -73,14 +73,19 @@ rng.Fill(a);
 rng.Fill(bT);
 var cOut = new int[m * n];
 Console.WriteLine();
+int cores = Environment.ProcessorCount;
 foreach (IsaPath path in paths)
 {
-    Int8MatMul.Multiply(path, a, bT, cOut, m, n, k);
-    var sw = Stopwatch.StartNew();
-    for (int r = 0; r < reps; r++) Int8MatMul.Multiply(path, a, bT, cOut, m, n, k);
-    sw.Stop();
-    double gops = 2.0 * m * n * k * reps / sw.Elapsed.TotalSeconds / 1e9;
-    Console.WriteLine($"{path,-8} {gops,8:F2} GOP/s (single thread, informational)");
+    foreach (int threads in cores > 1 && path != IsaPath.Scalar ? new[] { 1, cores } : [1])
+    {
+        Int8MatMul.Multiply(path, a, bT, cOut, m, n, k, threads);
+        var sw = Stopwatch.StartNew();
+        for (int r = 0; r < reps; r++) Int8MatMul.Multiply(path, a, bT, cOut, m, n, k, threads);
+        sw.Stop();
+        double gops = 2.0 * m * n * k * reps / sw.Elapsed.TotalSeconds / 1e9;
+        string label = threads == 1 ? "single thread" : $"up to {threads} threads";
+        Console.WriteLine($"{path,-8} {gops,8:F2} GOP/s ({label}, informational)");
+    }
 }
 
 Console.WriteLine(mismatches == 0 ? "\nPASS: every path matches the scalar reference." : $"\nFAIL: {mismatches} mismatches.");
