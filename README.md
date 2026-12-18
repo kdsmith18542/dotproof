@@ -39,3 +39,7 @@ dotnet test -c Release
 ```
 
 The projects target `net11.0`. To build with only the .NET 10 SDK, add `-p:DotProofTfm=net10.0`.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
