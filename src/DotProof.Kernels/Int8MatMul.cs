@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace DotProof.Kernels;
@@ -27,6 +28,11 @@ public enum IsaPath
     /// Needs .NET 11 or later (AvxVnni.V512); on older runtimes it is never supported.
     /// </summary>
     Avx512Vnni,
+    /// <summary>
+    /// WebAssembly SIMD128 (.NET's PackedSimd): sign-extend to int16, then i32x4.dot_i16x8_s into int32.
+    /// Runs only when .NET itself runs on WebAssembly with SIMD enabled (the default for browser-wasm).
+    /// </summary>
+    PackedSimd,
 }
 
 /// <summary>
@@ -71,6 +77,7 @@ public static class Int8MatMul
         IsaPath.AdvSimd => System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported,
         IsaPath.ArmDot => Dp.IsSupported,
         IsaPath.Avx512Vnni => Avx512VnniSupported,
+        IsaPath.PackedSimd => System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported,
         _ => false,
     };
 
@@ -123,6 +130,7 @@ public static class Int8MatMul
             case IsaPath.AvxVnni: MultiplyTiled<AvxVnniKernel>(a, bT, c, m, n, k, maxThreads); break;
             case IsaPath.AdvSimd: MultiplyTiled<AdvSimdKernel>(a, bT, c, m, n, k, maxThreads); break;
             case IsaPath.ArmDot: MultiplyTiled<ArmDotKernel>(a, bT, c, m, n, k, maxThreads); break;
+            case IsaPath.PackedSimd: MultiplyTiled<PackedSimdKernel>(a, bT, c, m, n, k, maxThreads); break;
 #if NET11_0_OR_GREATER
             case IsaPath.Avx512Vnni: MultiplyTiled<Avx512VnniKernel>(a, bT, c, m, n, k, maxThreads); break;
 #endif
@@ -143,6 +151,7 @@ public static class Int8MatMul
             IsaPath.AvxVnni => DotVector<AvxVnniKernel>(x, y),
             IsaPath.AdvSimd => DotVector<AdvSimdKernel>(x, y),
             IsaPath.ArmDot => DotVector<ArmDotKernel>(x, y),
+            IsaPath.PackedSimd => DotVector<PackedSimdKernel>(x, y),
 #if NET11_0_OR_GREATER
             IsaPath.Avx512Vnni => DotVector<Avx512VnniKernel>(x, y),
 #endif
@@ -769,6 +778,81 @@ public static class Int8MatMul
                 c1 = Mad(c1, x, Vector128.LoadUnsafe(ref b1, (nuint)i));
                 c2 = Mad(c2, x, Vector128.LoadUnsafe(ref b2, (nuint)i));
                 c3 = Mad(c3, x, Vector128.LoadUnsafe(ref b3, (nuint)i));
+            }
+            Store4(ref t, c0, c1, c2, c3);
+        }
+
+        public static int Correction(ref sbyte a, int len) => 0;
+    }
+
+    // WebAssembly SIMD128 has no int8 × int8 dot product that is defined exactly: relaxed SIMD's
+    // i32x4.relaxed_dot_i8x16_i7x16_add_s may differ between engines when the second input has its top
+    // bit set, so it is not used. Instead each 16-byte block is sign-extended to two int16 halves and
+    // i32x4.dot_i16x8_s adds adjacent int16 products into int32 lanes. Each product is at most 16384 in
+    // magnitude and a pair at most 32768, so nothing saturates or wraps before the int32 accumulator,
+    // where wrapping is fine (see the class remarks). As on AVX2, the tiles extend each row once and use it 2 or 4 times.
+    private readonly struct PackedSimdKernel : ITileKernel
+    {
+        public static int Step => 16;
+        public static bool HandlesTail => false;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static (Vector128<short> Lo, Vector128<short> Hi) Load(ref sbyte p, int i)
+        {
+            Vector128<sbyte> v = Vector128.LoadUnsafe(ref p, (nuint)i);
+            return (System.Runtime.Intrinsics.Wasm.PackedSimd.SignExtendWideningLower(v), System.Runtime.Intrinsics.Wasm.PackedSimd.SignExtendWideningUpper(v));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<int> Mad(Vector128<int> acc, (Vector128<short> Lo, Vector128<short> Hi) x, (Vector128<short> Lo, Vector128<short> Hi) y) =>
+            acc + System.Runtime.Intrinsics.Wasm.PackedSimd.Dot(x.Lo, y.Lo) + System.Runtime.Intrinsics.Wasm.PackedSimd.Dot(x.Hi, y.Hi);
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static int Dot(ref sbyte x, ref sbyte y, int len)
+        {
+            Vector128<int> acc = Vector128<int>.Zero;
+            for (int i = 0; i < len; i += 16) acc = Mad(acc, Load(ref x, i), Load(ref y, i));
+            return Vector128.Sum(acc);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Tile2x4(ref sbyte a0, ref sbyte a1, ref sbyte b, nint ldb, int len, ref int t)
+        {
+            ref sbyte b1 = ref Unsafe.Add(ref b, ldb);
+            ref sbyte b2 = ref Unsafe.Add(ref b1, ldb);
+            ref sbyte b3 = ref Unsafe.Add(ref b2, ldb);
+            Vector128<int> c00 = default, c01 = default, c02 = default, c03 = default;
+            Vector128<int> c10 = default, c11 = default, c12 = default, c13 = default;
+            for (int i = 0; i < len; i += 16)
+            {
+                var x0 = Load(ref a0, i);
+                var x1 = Load(ref a1, i);
+                var y = Load(ref b, i);
+                c00 = Mad(c00, x0, y); c10 = Mad(c10, x1, y);
+                y = Load(ref b1, i);
+                c01 = Mad(c01, x0, y); c11 = Mad(c11, x1, y);
+                y = Load(ref b2, i);
+                c02 = Mad(c02, x0, y); c12 = Mad(c12, x1, y);
+                y = Load(ref b3, i);
+                c03 = Mad(c03, x0, y); c13 = Mad(c13, x1, y);
+            }
+            Store8(ref t, c00, c01, c02, c03, c10, c11, c12, c13);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Tile1x4(ref sbyte a0, ref sbyte b, nint ldb, int len, ref int t)
+        {
+            ref sbyte b1 = ref Unsafe.Add(ref b, ldb);
+            ref sbyte b2 = ref Unsafe.Add(ref b1, ldb);
+            ref sbyte b3 = ref Unsafe.Add(ref b2, ldb);
+            Vector128<int> c0 = default, c1 = default, c2 = default, c3 = default;
+            for (int i = 0; i < len; i += 16)
+            {
+                var x = Load(ref a0, i);
+                c0 = Mad(c0, x, Load(ref b, i));
+                c1 = Mad(c1, x, Load(ref b1, i));
+                c2 = Mad(c2, x, Load(ref b2, i));
+                c3 = Mad(c3, x, Load(ref b3, i));
             }
             Store4(ref t, c0, c1, c2, c3);
         }

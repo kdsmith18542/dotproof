@@ -45,9 +45,52 @@ jobs:
           path: gate0-paths-${{ matrix.os }}.txt
           if-no-files-found: error
 
+  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0 runner for
+  # browser-wasm and run it under Node.js, once in the interpreter and once compiled ahead of time (AOT), because
+  # the two turn PackedSimd calls into WebAssembly SIMD differently. The xunit tests don't run on WebAssembly,
+  # so --check and --sweep make the golden-hash and shape checks the tests would make.
+  wasm:
+    name: wasm (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: interpreter
+            aot: false
+          - mode: aot
+            aot: true
+    runs-on: ubuntu-24.04
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/../dotnet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the WebAssembly workload
+        run: dotnet workload install wasm-tools
+      - name: Build the Gate 0 runner for WebAssembly
+        run: dotnet publish tools/DotProof.Gate0.Wasm -c Release -p:RunAOTCompilation=${{ matrix.aot }} -o artifacts/wasm
+      - name: Run Gate 0 on WebAssembly against golden hashes
+        run: >-
+          node artifacts/wasm/wwwroot/run.mjs
+          -in tests/DotProof.Kernels.Tests/gate0-golden.json=/work/gate0-golden.json
+          -out /work/paths.txt=gate0-paths-wasm-${{ matrix.mode }}.txt
+          --
+          --require Scalar,PackedSimd --paths-file /work/paths.txt
+          --check /work/gate0-golden.json --sweep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gate0-paths-wasm-${{ matrix.mode }}
+          path: gate0-paths-wasm-${{ matrix.mode }}.txt
+          if-no-files-found: error
+
   coverage:
     name: every path ran
-    needs: cross-isa
+    needs: [cross-isa, wasm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
