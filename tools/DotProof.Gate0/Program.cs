@@ -7,6 +7,7 @@ using DotProof.Kernels.Conformance;
 // Gate 0 runner. Prints, for every case and every ISA path this machine supports, the SHA-256 of
 // the int32 output and the throughput. With --golden it prints only the scalar reference hashes as JSON,
 // which is how tests/DotProof.Kernels.Tests/gate0-golden.json is produced.
+// CI also passes --require (paths this machine must have) and --paths-file (what it had); see below.
 if (args.Contains("--golden"))
 {
     var golden = Gate0Case.All.ToDictionary(c => c.Name, c => c.Run(IsaPath.Scalar));
@@ -17,6 +18,38 @@ if (args.Contains("--golden"))
 Console.WriteLine($"{RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture} | .NET {Environment.Version}");
 IReadOnlyList<IsaPath> paths = Int8MatMul.SupportedPaths();
 Console.WriteLine($"Paths: {string.Join(", ", paths)}");
+
+// --paths-file FILE writes one line per path, "<name>\tsupported" or "<name>\tunsupported", so CI
+// can check that every path ran on at least one machine. Written before --require is checked, so a
+// failing machine still reports what it had.
+string? pathsFile = OptionValue("--paths-file");
+if (pathsFile is not null)
+{
+    File.WriteAllText(pathsFile, string.Concat(Enum.GetValues<IsaPath>().Select(p =>
+        $"{p}\t{(Int8MatMul.IsSupported(p) ? "supported" : "unsupported")}\n")));
+}
+
+// --require A,B,... fails the run if a listed path can't run here. Tests skip unsupported paths,
+// so without this a CI machine that lost a path (a different CPU, a runtime switch) would still pass.
+string? required = OptionValue("--require");
+if (required is not null)
+{
+    var missing = new List<string>();
+    foreach (string name in required.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    {
+        if (!Enum.TryParse(name, ignoreCase: false, out IsaPath p) || !Enum.IsDefined(p))
+        {
+            Console.Error.WriteLine($"--require: unknown path '{name}'. Known: {string.Join(", ", Enum.GetValues<IsaPath>())}.");
+            return 2;
+        }
+        if (!Int8MatMul.IsSupported(p)) missing.Add(name);
+    }
+    if (missing.Count > 0)
+    {
+        Console.WriteLine($"\nFAIL: required path(s) not supported on this machine: {string.Join(", ", missing)}.");
+        return 1;
+    }
+}
 
 int mismatches = 0;
 foreach (Gate0Case c in Gate0Case.All)
@@ -52,3 +85,15 @@ foreach (IsaPath path in paths)
 
 Console.WriteLine(mismatches == 0 ? "\nPASS: every path matches the scalar reference." : $"\nFAIL: {mismatches} mismatches.");
 return mismatches == 0 ? 0 : 1;
+
+string? OptionValue(string name)
+{
+    int i = Array.IndexOf(args, name);
+    if (i < 0) return null;
+    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine($"{name} needs a value.");
+        Environment.Exit(2);
+    }
+    return args[i + 1];
+}

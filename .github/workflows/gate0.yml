@@ -14,9 +14,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x64 runs the Scalar, AVX2 and (where the CPU has it) AVX-VNNI paths.
-        # Arm64 Linux and macOS run the Scalar, AdvSimd and dot-product paths.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+        # require: paths this runner's architecture always has. The job fails if one is missing,
+        # because the tests would otherwise skip it and still pass.
+        # AVX-VNNI depends on which x64 CPU the runner gets, so it isn't required per job;
+        # the coverage job below checks that it ran somewhere.
+        include:
+          - os: ubuntu-24.04
+            require: Scalar,Avx2
+          - os: ubuntu-24.04-arm
+            require: Scalar,AdvSimd,ArmDot
+          - os: macos-latest
+            require: Scalar,AdvSimd,ArmDot
+          - os: windows-latest
+            require: Scalar,Avx2
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +34,44 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - name: Show CPU paths and throughput
-        run: dotnet run -c Release --project tools/DotProof.Gate0
+        run: dotnet run -c Release --project tools/DotProof.Gate0 -- --require ${{ matrix.require }} --paths-file gate0-paths-${{ matrix.os }}.txt
       - name: Test against golden hashes
         run: dotnet test -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gate0-paths-${{ matrix.os }}
+          path: gate0-paths-${{ matrix.os }}.txt
+          if-no-files-found: error
+
+  coverage:
+    name: every path ran
+    needs: cross-isa
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gate0-paths-*
+          path: paths
+          merge-multiple: true
+      - name: Check that every path ran on at least one runner
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(paths/*.txt)
+          if [ ${#files[@]} -eq 0 ]; then echo "::error::No path reports were uploaded."; exit 1; fi
+          status=0
+          echo "| Path | Ran on |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          for p in $(cut -f1 "${files[@]}" | sort -u); do
+            ran=$(grep -lx "${p}"$'\t'"supported" "${files[@]}" | sed 's|^paths/gate0-paths-||; s|\.txt$||' | paste -sd, -)
+            echo "| $p | ${ran:-none} |" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$ran" ]; then
+              echo "$p ran on: $ran"
+            elif [ "$p" = "AvxVnni" ]; then
+              echo "::warning::AvxVnni did not run: no x64 runner in this run had AVX-VNNI. Re-run to check it."
+            else
+              echo "::error::$p did not run on any runner."
+              status=1
+            fi
+          done
+          exit $status
