@@ -5,6 +5,11 @@
       "tile_bytes": 1024,
       "tiles": 247,
       "manifest_sha256": "277e9f5cb2757236f254990b09ccade303e88dd3c18bb8059effce52d029cd2a"
+    },
+    "stories260K": {
+      "tile_bytes": 4096,
+      "tiles": 129,
+      "manifest_sha256": "cf4919375702696445009a5aaf6603ffb20815528bc15108a189f8ec2d450f9b"
     }
   }
 }

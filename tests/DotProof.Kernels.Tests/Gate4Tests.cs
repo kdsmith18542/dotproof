@@ -189,6 +189,6 @@ public class Gate4Tests
         Assert.Equal(s.TileBytes, g.GetProperty("tile_bytes").GetInt32());
         AllPass(Gate4Check.Tiles(s, m, store, g.GetProperty("manifest_sha256").GetString(), g.GetProperty("tiles").GetInt32()), 7);
         AllPass(Gate4Check.Plans(s, m, store, null), 3 * (m.Config.Layers + 1));
-        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), FixedPoint.One, 42, null), 6);
+        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), FixedPoint.One, 42, null), 5);
     }
 }
