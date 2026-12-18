@@ -12,5 +12,6 @@
     <Project Path="tools/DotProof.Gate1/DotProof.Gate1.csproj" />
     <Project Path="tools/DotProof.Gate2/DotProof.Gate2.csproj" />
     <Project Path="tools/DotProof.Gate3/DotProof.Gate3.csproj" />
+    <Project Path="tools/DotProof.Gate4/DotProof.Gate4.csproj" />
   </Folder>
 </Solution>

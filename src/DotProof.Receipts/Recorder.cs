@@ -5,19 +5,36 @@ using DotProof.Model;
 
 namespace DotProof.Receipts;
 
-/// <summary>A model to record or replay a receipt with: the integer model and the SHA-256 of the files it came from.</summary>
+/// <summary>A model to record or replay a receipt with: the integer weights and the SHA-256 of the files they came from.</summary>
+/// <param name="Model">The weights: a <see cref="QuantizedModel"/> in memory, or <see cref="TiledWeights"/> read from a tile store.</param>
 /// <param name="ModelSha256">SHA-256 of the checkpoint file.</param>
 /// <param name="TokenizerSha256">SHA-256 of the tokenizer file.</param>
-public sealed record ReceiptModel(QuantizedModel Model, byte[] ModelSha256, byte[] TokenizerSha256)
+public sealed record ReceiptModel(IModelWeights Model, byte[] ModelSha256, byte[] TokenizerSha256)
 {
     private byte[]? _quantized;
 
-    /// <summary>SHA-256 of the integer model (computed once).</summary>
+    /// <summary>
+    /// SHA-256 of the integer model, computed from the weights themselves once (for tiled weights, by reading and
+    /// checking every tile).
+    /// </summary>
     public byte[] QuantizedSha256 => _quantized ??= Convert.FromHexString(Model.Sha256());
 
     /// <summary>Builds the integer model from a checkpoint file and hashes both files.</summary>
     public static ReceiptModel FromFiles(byte[] checkpointFile, byte[] tokenizerFile) =>
         new(QuantizedModel.FromCheckpoint(Llama2Checkpoint.Parse(checkpointFile)), SHA256.HashData(checkpointFile), SHA256.HashData(tokenizerFile));
+
+    /// <summary>
+    /// The model a signed manifest describes, read from <paramref name="store"/> with <paramref name="residentLayers"/>
+    /// layers kept in memory. The file hashes come from the manifest, so check the manifest with
+    /// <see cref="ManifestVerifier"/> against a trusted key first. The integer model's hash is still computed from the
+    /// tiles, never taken from the manifest.
+    /// </summary>
+    public static ReceiptModel FromManifest(SealedManifest manifest, ITileStore store, int residentLayers)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ModelManifest m = manifest.Manifest;
+        return new(new TiledWeights(m, store, residentLayers), [.. m.ModelSha256], [.. m.TokenizerSha256]);
+    }
 }
 
 /// <summary>Runs a model and writes a receipt chain for the run.</summary>
@@ -25,10 +42,12 @@ public static class Recorder
 {
     /// <summary>
     /// Runs <paramref name="promptTokens"/> and generates as <see cref="Generator.Run"/> does, recording the
-    /// logits hash and token of every step. The chain is the same on every path, thread count and machine.
+    /// logits hash and token of every step. The chain is the same on every path, thread count, prompt batch size,
+    /// weights source and machine. The key/value cache holds only the positions the run can reach.
     /// </summary>
+    /// <param name="prefillChunk">Most prompt tokens per batch, 0 for the whole prompt (see <see cref="BudgetPlanner"/>).</param>
     public static ReceiptChain Record(ReceiptModel model, int[] promptTokens, int maxNewTokens, int temperatureQ16 = 0, ulong seed = 0,
-        bool stopAtBos = true, IsaPath path = IsaPath.Scalar, int maxThreads = 1)
+        bool stopAtBos = true, IsaPath path = IsaPath.Scalar, int maxThreads = 1, int prefillChunk = 0)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxNewTokens, 1);
@@ -37,8 +56,9 @@ public static class Recorder
         var header = new ReceiptHeader(ReceiptFormat.Arithmetic, model.ModelSha256, model.TokenizerSha256, model.QuantizedSha256,
             temperatureQ16, seed, stopAtBos, maxNewTokens, [.. promptTokens]);
         var hashes = new List<byte[]>();
-        GenerationResult r = Generator.Run(new Transformer(model.Model, path, maxThreads), header.PromptTokens, maxNewTokens,
-            new Sampler(temperatureQ16, seed), stopAtBos, onLogits: (_, logits) => hashes.Add(LogitsSha256(logits)));
+        int positions = Generator.PositionsNeeded(header.PromptTokens.Length, maxNewTokens, model.Model.Config.SeqLen);
+        GenerationResult r = Generator.Run(new Transformer(model.Model, path, maxThreads, positions), header.PromptTokens, maxNewTokens,
+            new Sampler(temperatureQ16, seed), stopAtBos, onLogits: (_, logits) => hashes.Add(LogitsSha256(logits)), prefillChunk: prefillChunk);
         return Build(header, r.Tokens, hashes, model.Model.Config.SeqLen);
     }
 

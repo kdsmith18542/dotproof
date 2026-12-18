@@ -1,0 +1,10 @@
+{
+  "format": "dotproof-manifest/1",
+  "cases": {
+    "synthetic": {
+      "tile_bytes": 1024,
+      "tiles": 247,
+      "manifest_sha256": "277e9f5cb2757236f254990b09ccade303e88dd3c18bb8059effce52d029cd2a"
+    }
+  }
+}

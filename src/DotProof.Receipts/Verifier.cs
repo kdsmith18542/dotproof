@@ -22,13 +22,15 @@ public enum ReplayMode
 /// <param name="Model">The model to replay with; needed unless <paramref name="Replay"/> is <see cref="ReplayMode.None"/>.</param>
 /// <param name="Steps">With <see cref="ReplayMode.Steps"/>: the step indices to recompute.</param>
 /// <param name="Path">The CPU path to replay on. Every path gives the same bits, so this only changes speed.</param>
+/// <param name="PrefillChunk">Most prompt tokens to replay per batch, 0 for all at once; a <see cref="BudgetPlan"/> picks it. Doesn't change the bits.</param>
 public sealed record VerifyOptions(
     IReadOnlyList<ReceiptPublicKey> Trusted,
     ReceiptModel? Model = null,
     ReplayMode Replay = ReplayMode.Full,
     IReadOnlyList<int>? Steps = null,
     IsaPath Path = IsaPath.Scalar,
-    int MaxThreads = 1);
+    int MaxThreads = 1,
+    int PrefillChunk = 0);
 
 /// <summary>One check and its outcome.</summary>
 public sealed record VerifyCheck(string Name, bool Passed, string Detail);
@@ -84,15 +86,32 @@ public static class Verifier
         ReceiptHeader h = chain.Header;
         bool sameFiles = Eq(model.ModelSha256, h.ModelSha256) && Eq(model.TokenizerSha256, h.TokenizerSha256);
         Add("model files", sameFiles, sameFiles ? "checkpoint and tokenizer SHA-256 match" : "the checkpoint or tokenizer given differs from the receipt's");
-        bool sameQuant = Eq(model.QuantizedSha256, h.QuantizedSha256);
-        Add("integer model", sameQuant, sameQuant ? "quantized weights match" : "quantizing the checkpoint here gives different weights");
+        bool sameQuant;
+        try
+        {
+            sameQuant = Eq(model.QuantizedSha256, h.QuantizedSha256);
+            Add("integer model", sameQuant, sameQuant ? "quantized weights match"
+                : model.Model is TiledWeights ? "the tiles make different weights from the receipt's" : "quantizing the checkpoint here gives different weights");
+        }
+        catch (TileException e)
+        {
+            Add("integer model", false, e.Message);
+            return new VerifyResult(checks);
+        }
         if (!sameFiles || !sameQuant || structural is not null) return new VerifyResult(checks);
         string? contextProblem = CheckContext(chain, model.Model.Config);
         Add("context length", contextProblem is null, contextProblem ?? $"{h.PromptTokens.Length} + {chain.Steps.Count} tokens fit in {model.Model.Config.SeqLen}");
         if (contextProblem is not null) return new VerifyResult(checks);
 
-        if (options.Replay == ReplayMode.Full) ReplayAll(chain, model, options, Add);
-        else ReplaySteps(chain, model, options, Add);
+        try
+        {
+            if (options.Replay == ReplayMode.Full) ReplayAll(chain, model, options, Add);
+            else ReplaySteps(chain, model, options, Add);
+        }
+        catch (TileException e)
+        {
+            Add("replay", false, e.Message);
+        }
         return new VerifyResult(checks);
     }
 
@@ -153,7 +172,7 @@ public static class Verifier
     private static void ReplayAll(ReceiptChain chain, ReceiptModel model, VerifyOptions o, Action<string, bool, string> add)
     {
         ReceiptHeader h = chain.Header;
-        ReceiptChain again = Recorder.Record(model, h.PromptTokens, h.MaxNewTokens, h.TemperatureQ16, h.Seed, h.StopAtBos, o.Path, o.MaxThreads);
+        ReceiptChain again = Recorder.Record(model, h.PromptTokens, h.MaxNewTokens, h.TemperatureQ16, h.Seed, h.StopAtBos, o.Path, o.MaxThreads, o.PrefillChunk);
         int n = Math.Min(chain.Steps.Count, again.Steps.Count);
         for (int i = 0; i < n; i++)
         {
@@ -196,9 +215,16 @@ public static class Verifier
                 add($"step {i}", false, $"the receipt has steps 0 to {chain.Steps.Count - 1}");
                 continue;
             }
-            // Step i's logits come from the prompt and the i tokens before it, run as one batch; the sampler has drawn once per earlier step.
-            var transformer = new Transformer(model.Model, o.Path, o.MaxThreads);
-            transformer.Forward(all.AsSpan(0, h.PromptTokens.Length + i), 0, logits);
+            // Step i's logits come from the prompt and the i tokens before it, run as one batch (or in batches of
+            // PrefillChunk); the sampler has drawn once per earlier step.
+            int length = h.PromptTokens.Length + i;
+            var transformer = new Transformer(model.Model, o.Path, o.MaxThreads, length);
+            int chunk = o.PrefillChunk <= 0 ? length : o.PrefillChunk;
+            for (int p = 0; p < length; p += chunk)
+            {
+                int n = Math.Min(chunk, length - p);
+                transformer.Forward(all.AsSpan(p, n), p, p + n == length ? logits : Span<int>.Empty);
+            }
             ReceiptStep claimed = chain.Steps[i];
             if (!Eq(Recorder.LogitsSha256(logits), claimed.LogitsSha256))
             {

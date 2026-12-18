@@ -91,6 +91,13 @@ public sealed class Sampler
 public static class Generator
 {
     /// <summary>
+    /// Key/value positions a run can use: the prompt and every generated token but the last, up to the context length.
+    /// A <see cref="Transformer"/> with this many positions runs the whole generation.
+    /// </summary>
+    public static int PositionsNeeded(int promptTokens, int maxNewTokens, int seqLen) =>
+        (int)Math.Min(seqLen, Math.Max(promptTokens, (long)promptTokens + maxNewTokens - 1));
+
+    /// <summary>
     /// Runs the prompt as one batch, then generates up to <paramref name="maxNewTokens"/> tokens one at a time.
     /// Stops early when the model produces BOS (as llama2.c does) unless <paramref name="stopAtBos"/> is false,
     /// and at the model's context length.
@@ -98,18 +105,28 @@ public static class Generator
     /// <param name="batchedPrefill">
     /// True runs the prompt as one batch; false runs it one token at a time. Both give the same bits, which Gate 2 checks.
     /// </param>
+    /// <param name="prefillChunk">
+    /// With <paramref name="batchedPrefill"/>, the most prompt tokens to run in one batch; 0 means the whole prompt.
+    /// Smaller batches need smaller activation buffers (see <see cref="BudgetPlanner"/>) and give the same bits.
+    /// </param>
     public static GenerationResult Run(Transformer model, int[] promptTokens, int maxNewTokens, Sampler sampler, bool stopAtBos = true,
-        bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null)
+        bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null, int prefillChunk = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxNewTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(prefillChunk);
         if (promptTokens.Length == 0) throw new ArgumentException("The prompt needs at least one token (BOS).", nameof(promptTokens));
-        int seqLen = model.Model.Config.SeqLen;
-        var logits = new int[model.Model.Config.VocabSize];
+        int seqLen = model.Config.SeqLen;
+        var logits = new int[model.Config.VocabSize];
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var generated = new List<int>();
 
-        if (batchedPrefill) model.Forward(promptTokens, 0, logits);
-        else for (int p = 0; p < promptTokens.Length; p++) model.Forward(promptTokens.AsSpan(p, 1), p, logits);
+        int chunk = !batchedPrefill ? 1 : prefillChunk == 0 ? promptTokens.Length : Math.Min(prefillChunk, promptTokens.Length);
+        for (int p = 0; p < promptTokens.Length; p += chunk)
+        {
+            int n = Math.Min(chunk, promptTokens.Length - p);
+            // Only the last prompt token's logits are used, so earlier batches skip the classifier.
+            model.Forward(promptTokens.AsSpan(p, n), p, p + n == promptTokens.Length ? logits : Span<int>.Empty);
+        }
         int pos = promptTokens.Length;
         while (true)
         {

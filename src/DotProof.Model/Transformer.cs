@@ -3,7 +3,7 @@ using DotProof.Kernels;
 namespace DotProof.Model;
 
 /// <summary>
-/// Runs a <see cref="QuantizedModel"/> (Llama 2 architecture, as in llama2.c) with integer arithmetic only.
+/// Runs integer model weights (<see cref="IModelWeights"/>; Llama 2 architecture, as in llama2.c) with integer arithmetic only.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,6 +23,11 @@ namespace DotProof.Model;
 /// same bits. <see cref="Forward"/> can take several consecutive tokens at once (a prompt); each row is computed
 /// exactly as it would be alone.
 /// </para>
+/// <para>
+/// Memory is fixed up front except for the activation buffers, which grow to the largest batch seen. The key/value
+/// cache holds <see cref="MaxPositions"/> positions (the model's context length unless a smaller limit is given),
+/// so a run that needs fewer positions can use less memory; the results are the same.
+/// </para>
 /// </remarks>
 public sealed class Transformer
 {
@@ -32,45 +37,61 @@ public sealed class Transformer
     /// <summary>RoPE base used by llama2.c and Llama 2.</summary>
     public const int RopeBase = 10_000;
 
-    public QuantizedModel Model { get; }
+    public IModelWeights Weights { get; }
+    public ModelConfig Config => _c;
     public IsaPath Path { get; }
     public int MaxThreads { get; }
+
+    /// <summary>How many positions the key/value cache holds; <see cref="Forward"/> can't go past it.</summary>
+    public int MaxPositions { get; }
+
+    /// <summary>Multiply-adds done by the int8 matrix multiplies so far (rows × in × out per multiply).</summary>
+    public long MatMulMacs { get; private set; }
+
+    /// <summary>Multiply-adds done by attention so far (q·k and p·v, head size each, per head and attended position).</summary>
+    public long AttentionMacs { get; private set; }
 
     private readonly ModelConfig _c;
     private readonly RopeTable _rope;
     private readonly ulong _invSqrtHeadQ32; // floor(2^32 / sqrt(head size))
-    private readonly int[] _keyCache;       // [layers, seqLen, kvDim]
+    private readonly int[] _keyCache;       // [layers, maxPositions, kvDim]
     private readonly int[] _valueCache;
     private readonly Scratch _scratch = new();
     private int[] _x = [], _xn = [], _q = [], _k = [], _v = [], _att = [], _o = [], _h1 = [], _h3 = [], _scores = [], _probs = [];
 
-    public Transformer(QuantizedModel model, IsaPath path = IsaPath.Scalar, int maxThreads = 1)
+    /// <param name="maxPositions">Positions the key/value cache holds, 1 to the context length; 0 means the context length.</param>
+    public Transformer(IModelWeights weights, IsaPath path = IsaPath.Scalar, int maxThreads = 1, int maxPositions = 0)
     {
-        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(weights);
         if (!Int8MatMul.IsSupported(path)) throw new PlatformNotSupportedException($"{path} is not supported on this machine.");
         ArgumentOutOfRangeException.ThrowIfLessThan(maxThreads, 1);
-        (Model, Path, MaxThreads, _c) = (model, path, maxThreads, model.Config);
+        (Weights, Path, MaxThreads, _c) = (weights, path, maxThreads, weights.Config);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxPositions);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxPositions, _c.SeqLen);
+        MaxPositions = maxPositions == 0 ? _c.SeqLen : maxPositions;
         _rope = new RopeTable(_c.HeadSize, RopeBase, RopeLayout.Interleaved);
         _invSqrtHeadQ32 = RmsNorm.Sqrt((UInt128.One << 64) / (uint)_c.HeadSize);
-        _keyCache = new int[(long)_c.Layers * _c.SeqLen * _c.KvDim];
+        _keyCache = new int[(long)_c.Layers * MaxPositions * _c.KvDim];
         _valueCache = new int[_keyCache.Length];
     }
 
     /// <summary>
     /// Runs <paramref name="tokens"/> at positions <paramref name="position"/>, <paramref name="position"/> + 1, ...
     /// (every earlier position must already have run) and writes the last token's logits, Q16.16, to
-    /// <paramref name="logits"/> (vocab size).
+    /// <paramref name="logits"/> (vocab size). An empty <paramref name="logits"/> skips the final norm and the
+    /// classifier, for the parts of a prompt whose logits nobody reads.
     /// </summary>
     public void Forward(ReadOnlySpan<int> tokens, int position, Span<int> logits)
     {
         int m = tokens.Length, dim = _c.Dim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize;
         if (m == 0) throw new ArgumentException("No tokens.", nameof(tokens));
-        if (position < 0 || position + m > _c.SeqLen) throw new ArgumentOutOfRangeException(nameof(position), "Past the model's context length.");
-        if (logits.Length != _c.VocabSize) throw new ArgumentException("Logits length differs from the vocabulary.", nameof(logits));
+        if (position < 0 || position + m > MaxPositions)
+            throw new ArgumentOutOfRangeException(nameof(position), MaxPositions == _c.SeqLen ? "Past the model's context length." : $"Past the {MaxPositions} positions this transformer holds.");
+        if (!logits.IsEmpty && logits.Length != _c.VocabSize) throw new ArgumentException("Logits length differs from the vocabulary.", nameof(logits));
         Ensure(m);
 
         Span<int> x = _x.AsSpan(0, m * dim);
-        QuantMatrix emb = Model.Embedding;
+        QuantMatrix emb = Weights.Embedding;
         for (int r = 0; r < m; r++)
         {
             int t = tokens[r];
@@ -90,13 +111,13 @@ public sealed class Transformer
 
         for (int l = 0; l < _c.Layers; l++)
         {
-            QuantLayer w = Model.Layers[l];
+            QuantLayer w = Weights.Layer(l);
             Norm(x, w.AttNorm, xn, m);
-            Linear.Apply(Path, w.Wq, xn, q, m, MaxThreads, _scratch);
-            Linear.Apply(Path, w.Wk, xn, k, m, MaxThreads, _scratch);
-            Linear.Apply(Path, w.Wv, xn, v, m, MaxThreads, _scratch);
+            Apply(w.Wq, xn, q, m);
+            Apply(w.Wk, xn, k, m);
+            Apply(w.Wv, xn, v, m);
 
-            long layerBase = (long)l * _c.SeqLen * kvDim;
+            long layerBase = (long)l * MaxPositions * kvDim;
             for (int r = 0; r < m; r++)
             {
                 int pos = position + r;
@@ -109,6 +130,7 @@ public sealed class Transformer
             for (int r = 0; r < m; r++)
             {
                 int length = position + r + 1; // causal: positions 0..pos
+                AttentionMacs += 2L * _c.Heads * length * hs;
                 Span<int> scores = _scores.AsSpan(0, length), probs = _probs.AsSpan(0, length);
                 for (int h = 0; h < _c.Heads; h++)
                 {
@@ -134,23 +156,38 @@ public sealed class Transformer
                 }
             }
 
-            Linear.Apply(Path, w.Wo, att, o, m, MaxThreads, _scratch);
+            Apply(w.Wo, att, o, m);
             AddInPlace(x, o);
 
             Norm(x, w.FfnNorm, xn, m);
-            Linear.Apply(Path, w.W1, xn, h1, m, MaxThreads, _scratch);
-            Linear.Apply(Path, w.W3, xn, h3, m, MaxThreads, _scratch);
+            Apply(w.W1, xn, h1, m);
+            Apply(w.W3, xn, h3, m);
             for (int i = 0; i < h1.Length; i++)
             {
                 h1[i] = FixedPoint.Saturate(FixedPoint.RoundShift((long)Silu.Apply(h1[i]) * h3[i], FixedPoint.FracBits));
             }
-            Linear.Apply(Path, w.W2, h1, o, m, MaxThreads, _scratch);
+            Apply(w.W2, h1, o, m);
             AddInPlace(x, o);
         }
 
+        if (logits.IsEmpty) return;
         Span<int> last = xn[..dim];
-        RmsNorm.Apply(x.Slice((m - 1) * dim, dim), Model.FinalNorm, EpsilonQ32, last);
-        Linear.Apply(Path, Model.Classifier, last, logits, 1, MaxThreads, _scratch);
+        RmsNorm.Apply(x.Slice((m - 1) * dim, dim), Weights.FinalNorm, EpsilonQ32, last);
+        Apply(Weights.Classifier, last, logits, 1);
+    }
+
+    /// <summary>
+    /// Bytes of the buffers this transformer holds now: the key/value cache, the activation buffers and the matrix
+    /// multiply's scratch. Weights are not included; <see cref="BudgetPlanner"/> predicts this number exactly.
+    /// </summary>
+    public long BufferBytes =>
+        4L * (_keyCache.Length + _valueCache.Length + _x.Length + _xn.Length + _q.Length + _k.Length + _v.Length + _att.Length
+            + _o.Length + _h1.Length + _h3.Length + _scores.Length + _probs.Length) + _scratch.Bytes;
+
+    private void Apply(QuantMatrix w, ReadOnlySpan<int> x, Span<int> y, int rows)
+    {
+        MatMulMacs += (long)rows * w.Rows * w.Cols;
+        Linear.Apply(Path, w, x, y, rows, MaxThreads, _scratch);
     }
 
     private void Norm(ReadOnlySpan<int> x, int[] gains, Span<int> y, int rows)
@@ -171,6 +208,6 @@ public sealed class Transformer
         _x = new int[m * dim]; _xn = new int[m * dim]; _q = new int[m * dim]; _att = new int[m * dim]; _o = new int[m * dim];
         _k = new int[m * _c.KvDim]; _v = new int[m * _c.KvDim];
         _h1 = new int[m * _c.HiddenDim]; _h3 = new int[m * _c.HiddenDim];
-        if (_scores.Length < _c.SeqLen) { _scores = new int[_c.SeqLen]; _probs = new int[_c.SeqLen]; }
+        if (_scores.Length < MaxPositions) { _scores = new int[MaxPositions]; _probs = new int[MaxPositions]; }
     }
 }

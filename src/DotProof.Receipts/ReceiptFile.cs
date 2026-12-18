@@ -114,12 +114,12 @@ public static class ReceiptFile
         _ => throw new InvalidDataException($"Unknown stop_reason {s}."),
     };
 
-    private static string Hex(byte[] b) => Convert.ToHexStringLower(b);
+    internal static string Hex(byte[] b) => Convert.ToHexStringLower(b);
 
     private static T Need<T>(T? value, string name) where T : class =>
         value ?? throw new InvalidDataException($"The receipt has no {name}.");
 
-    private static byte[] Digest(string? hex, string name)
+    internal static byte[] Digest(string? hex, string name)
     {
         string s = Need(hex, name);
         if (s.Length != 64 || s.Any(c => !char.IsAsciiHexDigitLower(c) && !char.IsAsciiDigit(c)))
@@ -127,7 +127,7 @@ public static class ReceiptFile
         return Convert.FromHexString(s);
     }
 
-    private static byte[] Base64(string? s, string name)
+    internal static byte[] Base64(string? s, string name)
     {
         try { return Convert.FromBase64String(Need(s, name)); }
         catch (FormatException) { throw new InvalidDataException($"{name} is not base64."); }

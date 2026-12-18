@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using DotProof.Model;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 
@@ -61,13 +62,21 @@ public sealed class ReceiptSigningKey
     public byte[] Ed25519Seed() => [.. _edSeed];
 
     /// <summary>Signs a receipt chain's head.</summary>
-    public SealedReceipt Seal(ReceiptChain chain)
+    public SealedReceipt Seal(ReceiptChain chain) => new(chain, Sign(SealDomain.Receipt, chain.HeadHash()));
+
+    /// <summary>
+    /// Signs a model manifest. Manifest seals sign a different tag and ML-DSA context from receipt seals, so neither
+    /// kind of seal can be passed off as the other.
+    /// </summary>
+    public SealedManifest Seal(ModelManifest manifest) => new(manifest, Sign(SealDomain.Manifest, ManifestFormat.Hash(manifest)));
+
+    internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
-        byte[] message = ReceiptSeal.Message(PublicKey.KeyId, chain.HeadHash());
+        byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
 
         // Hedged ML-DSA (FIPS 204's default): fresh randomness in every signature, so signatures differ between runs.
         var mlDsa = new MLDsaSigner(MLDsaParameters.ml_dsa_65, deterministic: false);
-        mlDsa.Init(true, new Org.BouncyCastle.Crypto.Parameters.ParametersWithContext(_mlDsa, ReceiptFormat.MlDsaContext));
+        mlDsa.Init(true, new Org.BouncyCastle.Crypto.Parameters.ParametersWithContext(_mlDsa, domain.MlDsaContext));
         mlDsa.BlockUpdate(message);
         byte[] mlDsaSig = mlDsa.GenerateSignature();
 
@@ -76,37 +85,48 @@ public sealed class ReceiptSigningKey
         ed.BlockUpdate(message);
         byte[] edSig = ed.GenerateSignature();
 
-        return new SealedReceipt(chain, new ReceiptSeal(PublicKey, mlDsaSig, edSig));
+        return new ReceiptSeal(PublicKey, mlDsaSig, edSig);
     }
 }
 
-/// <summary>Both signatures over a chain's head, and the public key they claim.</summary>
+/// <summary>What a seal is for: its tag in the signed message and its ML-DSA-65 context string.</summary>
+internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
+{
+    public static readonly SealDomain Receipt = new(ReceiptFormat.SealTag, ReceiptFormat.MlDsaContext);
+    public static readonly SealDomain Manifest = new(ManifestFormat.SealTag, ManifestFormat.MlDsaContext);
+}
+
+/// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>
 public sealed record ReceiptSeal(ReceiptPublicKey PublicKey, byte[] MlDsa65Signature, byte[] Ed25519Signature)
 {
     public const int MlDsa65SignatureSize = 3309;
     public const int Ed25519SignatureSize = 64;
 
-    /// <summary>The bytes both algorithms sign: a tag, the signer's key id and the head hash.</summary>
-    internal static byte[] Message(byte[] keyId, byte[] headHash) =>
-        new Canonical(ReceiptFormat.SealTag).Digest(keyId).Digest(headHash).ToArray();
+    /// <summary>The bytes both algorithms sign: the seal's tag, the signer's key id and the digest (a head hash or a manifest hash).</summary>
+    internal static byte[] Message(SealDomain domain, byte[] keyId, byte[] digest) =>
+        new Canonical(domain.Tag).Digest(keyId).Digest(digest).ToArray();
 
-    /// <summary>Whether the ML-DSA-65 signature verifies for <paramref name="headHash"/>.</summary>
-    public bool MlDsa65Valid(byte[] headHash)
+    /// <summary>Whether the ML-DSA-65 signature verifies as a receipt seal for <paramref name="headHash"/>.</summary>
+    public bool MlDsa65Valid(byte[] headHash) => MlDsa65Valid(SealDomain.Receipt, headHash);
+
+    /// <summary>Whether the Ed25519 signature verifies as a receipt seal for <paramref name="headHash"/>.</summary>
+    public bool Ed25519Valid(byte[] headHash) => Ed25519Valid(SealDomain.Receipt, headHash);
+
+    internal bool MlDsa65Valid(SealDomain domain, byte[] digest)
     {
         if (MlDsa65Signature.Length != MlDsa65SignatureSize) return false;
-        byte[] message = Message(PublicKey.KeyId, headHash);
+        byte[] message = Message(domain, PublicKey.KeyId, digest);
         var v = new MLDsaSigner(MLDsaParameters.ml_dsa_65, deterministic: false);
         v.Init(false, new Org.BouncyCastle.Crypto.Parameters.ParametersWithContext(
-            MLDsaPublicKeyParameters.FromEncoding(MLDsaParameters.ml_dsa_65, PublicKey.MlDsa65), ReceiptFormat.MlDsaContext));
+            MLDsaPublicKeyParameters.FromEncoding(MLDsaParameters.ml_dsa_65, PublicKey.MlDsa65), domain.MlDsaContext));
         v.BlockUpdate(message);
         return v.VerifySignature(MlDsa65Signature);
     }
 
-    /// <summary>Whether the Ed25519 signature verifies for <paramref name="headHash"/>.</summary>
-    public bool Ed25519Valid(byte[] headHash)
+    internal bool Ed25519Valid(SealDomain domain, byte[] digest)
     {
         if (Ed25519Signature.Length != Ed25519SignatureSize) return false;
-        byte[] message = Message(PublicKey.KeyId, headHash);
+        byte[] message = Message(domain, PublicKey.KeyId, digest);
         var v = new Ed25519Signer();
         v.Init(false, new Ed25519PublicKeyParameters(PublicKey.Ed25519));
         v.BlockUpdate(message);
