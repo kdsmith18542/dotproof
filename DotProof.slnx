@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/DotProof.Kernels/DotProof.Kernels.csproj" />
     <Project Path="src/DotProof.Model/DotProof.Model.csproj" />
+    <Project Path="src/DotProof.Receipts/DotProof.Receipts.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DotProof.Kernels.Tests/DotProof.Kernels.Tests.csproj" />
@@ -10,5 +11,6 @@
     <Project Path="tools/DotProof.Gate0/DotProof.Gate0.csproj" />
     <Project Path="tools/DotProof.Gate1/DotProof.Gate1.csproj" />
     <Project Path="tools/DotProof.Gate2/DotProof.Gate2.csproj" />
+    <Project Path="tools/DotProof.Gate3/DotProof.Gate3.csproj" />
   </Folder>
 </Solution>

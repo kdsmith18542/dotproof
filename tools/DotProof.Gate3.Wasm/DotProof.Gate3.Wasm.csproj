@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+  <!--
+    The Gate 3 runner built for WebAssembly (browser-wasm), so receipts are also recorded and verified on the PackedSimd path.
+    It compiles the same Program.cs as tools/DotProof.Gate3 and runs under Node.js through wwwroot/run.mjs:
+
+      dotnet publish tools/DotProof.Gate3.Wasm -c Release -o artifacts/wasm
+      node artifacts/wasm/wwwroot/run.mjs [copy options, then a double dash, then Gate 3 arguments]
+
+    run.mjs explains the copy options.
+
+    Needs the wasm-tools workload (dotnet workload install wasm-tools). It is not in DotProof.slnx, so
+    building or testing the solution doesn't need that workload.
+    Add -p:RunAOTCompilation=true to compile ahead of time instead of running in the interpreter.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>DotProof.Gate3.Wasm</AssemblyName>
+    <!-- SIMD is on by default for browser-wasm; say so, because the PackedSimd path needs it. -->
+    <WasmEnableSIMD>true</WasmEnableSIMD>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\DotProof.Gate3\Program.cs" Link="Program.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DotProof.Receipts\DotProof.Receipts.csproj" />
+  </ItemGroup>
+
+</Project>

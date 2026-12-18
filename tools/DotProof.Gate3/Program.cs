@@ -1,0 +1,303 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DotProof.Kernels;
+using DotProof.Model;
+using DotProof.Model.Conformance;
+using DotProof.Receipts;
+using DotProof.Receipts.Conformance;
+
+// Gate 3 runner: receipts and a verifier.
+//
+// With no command it runs the Gate 3 checks: receipts for the built-in synthetic model and for every Gate 2 case of
+// stories260K are recorded on every CPU path this machine supports and must be identical; each is sealed, written
+// to JSON and read back, and verified by full replay and step by step; and a set of tampered receipts must all be
+// rejected, including false receipts that the trusted key itself signed.
+//
+//   --model-dir DIR      where stories260K.bin and tok512.bin are (default: models); both are checked by SHA-256
+//   --synthetic-only     skip the real model
+//   --golden             print the golden JSON (tests/DotProof.Kernels.Tests/gate3-golden.json) and stop
+//   --check FILE         fail if any case's head hash differs from FILE
+//   --require A,B        fail if any of these paths is not supported here
+//   --receipts-out DIR   write this run's receipts and its public key to DIR, to verify on another machine
+//
+// Commands:
+//   keygen --out DIR                     write a new signing-key.json and public-key.json to DIR
+//   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
+//          [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
+//   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose] RECEIPT...
+//          (--replay steps recomputes only the steps listed in --at; -1 is the last step)
+//
+// MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
+// or --synthetic (the built-in synthetic model). verify also knows the synthetic model, and with --replay none
+// it needs no model. verify trusts only the key in --trust, never the key inside a receipt.
+string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
+try
+{
+    return command switch
+    {
+        "" => Conformance(),
+        "keygen" => KeyGen(),
+        "record" => RecordCommand(),
+        "verify" => VerifyCommand(),
+        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify."),
+    };
+}
+catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException)
+{
+    Console.Error.WriteLine($"error: {e.Message}");
+    return 2;
+}
+
+int Conformance()
+{
+    if (args.Contains("--golden"))
+    {
+        Gate2.Loaded l = Gate2.Load(OptionValue("--model-dir") ?? "models");
+        var m = new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256));
+        Console.WriteLine(JsonSerializer.Serialize(Golden(c => (p, t) =>
+            Recorder.Record(m, l.Tokenizer.Encode(c.Prompt), c.MaxNewTokens, c.TemperatureQ16, c.Seed, c.StopAtBos, p, t)), Gate3Json.Default.Gate3Golden));
+        return 0;
+    }
+
+    Console.WriteLine($"{RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture} | .NET {Environment.Version}");
+    IsaPath[] supported = [.. Int8MatMul.SupportedPaths()];
+    Console.WriteLine($"Paths: {string.Join(", ", supported)}");
+    int failures = 0;
+    if (OptionValue("--require") is string req)
+    {
+        foreach (string p in req.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!Enum.TryParse(p, out IsaPath path)) { Console.WriteLine($"Unknown path {p}"); failures++; }
+            else if (!supported.Contains(path)) { Console.WriteLine($"REQUIRED PATH MISSING: {path}"); failures++; }
+        }
+    }
+
+    // One key for the whole run, made fresh here. A real signer keeps its key; see keygen.
+    var key = ReceiptSigningKey.Generate();
+    Console.WriteLine($"Signing key for this run: {key.PublicKey.KeyIdHex}");
+    string? outDir = OptionValue("--receipts-out");
+    if (outDir is not null)
+    {
+        Directory.CreateDirectory(outDir);
+        File.WriteAllText(Path.Combine(outDir, "public-key.json"), ReceiptFile.WritePublicKey(key.PublicKey));
+    }
+    Action<SealedReceipt>? Keep(string name) => outDir is null ? null
+        : r => File.WriteAllText(Path.Combine(outDir, Slug(name) + ".receipt.json"), ReceiptFile.Write(r));
+
+    void Report(IEnumerable<Gate3Result> results)
+    {
+        foreach (Gate3Result r in results)
+        {
+            if (!r.Passed) failures++;
+            Console.WriteLine($"  {(r.Passed ? "ok  " : "FAIL")} {r.Name}: {r.Detail}");
+        }
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("== synthetic model (built in, pinned head hashes)");
+    Report(Gate3Check.Honest("synthetic greedy", Gate3Check.SyntheticGreedy, Gate3Check.Synthetic, Gate3Check.SyntheticGreedyHead, key, Keep("synthetic greedy")));
+    Report(Gate3Check.Honest("synthetic sampled", Gate3Check.SyntheticSampled, Gate3Check.Synthetic, Gate3Check.SyntheticSampledHead, key, Keep("synthetic sampled")));
+    Report(Gate3Check.Tampered("synthetic sampled", Gate3Check.SyntheticSampled(supported[^1]), Gate3Check.Synthetic, key));
+
+    if (args.Contains("--synthetic-only"))
+        return Finish(failures);
+
+    string dir = OptionValue("--model-dir") ?? "models";
+    Gate2.Loaded loaded = Gate2.Load(dir);
+    var model = new ReceiptModel(loaded.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256));
+    Func<IsaPath, int, ReceiptChain> Recording(Gate2Case c) => (p, t) =>
+        Recorder.Record(model, loaded.Tokenizer.Encode(c.Prompt), c.MaxNewTokens, c.TemperatureQ16, c.Seed, c.StopAtBos, p, t);
+
+    Gate3Golden? golden = null;
+    if (OptionValue("--check") is string checkFile)
+    {
+        golden = JsonSerializer.Deserialize(File.ReadAllText(checkFile), Gate3Json.Default.Gate3Golden)!;
+        if (golden.Format != ReceiptFormat.Format) { Console.WriteLine($"Golden file is for {golden.Format}, this build writes {ReceiptFormat.Format}"); failures++; }
+        foreach (string name in golden.Cases.Keys.Except(Gate2.Cases.Select(c => c.Name)))
+        {
+            Console.WriteLine($"{name}: MISSING from this build");
+            failures++;
+        }
+    }
+
+    foreach (Gate2Case c in Gate2.Cases)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"== stories260K: {c.Name}");
+        string? expected = null;
+        if (golden is not null)
+        {
+            if (golden.Cases.TryGetValue(c.Name, out Gate3GoldenCase? g)) expected = g.HeadSha256;
+            else { Console.WriteLine("  FAIL not in the golden file"); failures++; }
+        }
+        Report(Gate3Check.Honest(c.Name, Recording(c), model, expected, key, Keep(c.Name)));
+    }
+    Gate2Case tamperCase = Gate2.Cases[1];
+    Console.WriteLine();
+    Console.WriteLine($"== stories260K tampering: {tamperCase.Name}");
+    Report(Gate3Check.Tampered(tamperCase.Name, Recording(tamperCase)(supported[^1], 1), model, key));
+
+    if (golden is not null && failures > 0)
+    {
+        // So a deliberate change can be reviewed and the golden file updated from the log.
+        Console.WriteLine("\nGolden JSON for this build (Scalar path):");
+        Console.WriteLine(JsonSerializer.Serialize(Golden(Recording), Gate3Json.Default.Gate3Golden));
+    }
+    if (outDir is not null) Console.WriteLine($"\nReceipts and public key written to {outDir}");
+    return Finish(failures);
+}
+
+static int Finish(int failures)
+{
+    Console.WriteLine(failures == 0 ? "\nPASS" : $"\nFAIL: {failures} problem(s).");
+    return failures == 0 ? 0 : 1;
+}
+
+static Gate3Golden Golden(Func<Gate2Case, Func<IsaPath, int, ReceiptChain>> recording) =>
+    new(ReceiptFormat.Format, Gate2.ModelSha256, Gate2.TokenizerSha256, Gate2.Cases.ToDictionary(c => c.Name, c =>
+    {
+        ReceiptChain r = recording(c)(IsaPath.Scalar, 1);
+        return new Gate3GoldenCase(Convert.ToHexStringLower(r.HeadHash()), r.Steps.Count, ReceiptFile.ReasonName(r.End.Reason));
+    }));
+
+int KeyGen()
+{
+    string dir = OptionValue("--out") ?? throw new ArgumentException("keygen needs --out DIR.");
+    Directory.CreateDirectory(dir);
+    string secret = Path.Combine(dir, "signing-key.json"), pub = Path.Combine(dir, "public-key.json");
+    if (File.Exists(secret) || File.Exists(pub)) throw new IOException($"{dir} already has a key; not overwriting it.");
+    var key = ReceiptSigningKey.Generate();
+    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+    if (!OperatingSystem.IsWindows() && !OperatingSystem.IsBrowser()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    using (var w = new StreamWriter(secret, options)) w.Write(ReceiptFile.WriteSigningKey(key));
+    File.WriteAllText(pub, ReceiptFile.WritePublicKey(key.PublicKey));
+    Console.WriteLine($"Key id {key.PublicKey.KeyIdHex}");
+    Console.WriteLine($"Wrote {secret} (keep it secret; it is not encrypted) and {pub} (give it to verifiers).");
+    return 0;
+}
+
+int RecordCommand()
+{
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")));
+    string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
+    (ReceiptModel model, Tokenizer? tokenizer) = LoadModel() ?? throw new ArgumentException("record needs --model-dir, --model and --tokenizer, or --synthetic.");
+    int[] prompt = OptionValue("--tokens") is string t
+        ? [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
+        : tokenizer!.Encode(OptionValue("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
+    ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(OptionValue("--steps") ?? "256"), int.Parse(OptionValue("--temperature-q16") ?? "0"),
+        ulong.Parse(OptionValue("--seed") ?? "0"), !args.Contains("--no-stop-at-bos"), PathOption(), int.Parse(OptionValue("--threads") ?? "1"));
+    File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
+    Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
+    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos)));
+    Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
+    return 0;
+}
+
+int VerifyCommand()
+{
+    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
+    ReplayMode mode = (OptionValue("--replay") ?? "full") switch
+    {
+        "full" => ReplayMode.Full,
+        "steps" => ReplayMode.Steps,
+        "none" => ReplayMode.None,
+        string other => throw new ArgumentException($"--replay is full, steps or none, not {other}."),
+    };
+    int[]? steps = OptionValue("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
+    if (mode == ReplayMode.Steps && steps is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
+    var models = new List<ReceiptModel> { Gate3Check.Synthetic };
+    if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
+
+    string[] files = [.. Positional()];
+    if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
+    Console.WriteLine($"Trusting key {trusted.KeyIdHex}; replay {mode.ToString().ToLowerInvariant()} on {PathOption()}");
+    int failed = 0;
+    foreach (string file in files)
+    {
+        VerifyResult result;
+        try
+        {
+            SealedReceipt receipt = ReceiptFile.Read(File.ReadAllText(file));
+            ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256));
+            int[]? spot = steps is null ? null : [.. steps.Select(i => i < 0 ? receipt.Chain.Steps.Count + i : i)];
+            result = Verifier.Verify(receipt, new VerifyOptions([trusted], model, mode, spot, PathOption(), int.Parse(OptionValue("--threads") ?? "1")));
+        }
+        catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException)
+        {
+            result = new VerifyResult([new VerifyCheck("read", false, e.Message)]);
+        }
+        if (!result.Passed) failed++;
+        Console.WriteLine(result.Passed ? $"PASS {file}" : $"FAIL {file}: {result.FirstFailure!.Name}: {result.FirstFailure.Detail}");
+        if (args.Contains("--verbose") || !result.Passed)
+            foreach (VerifyCheck c in result.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
+    }
+    Console.WriteLine(failed == 0 ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED.");
+    return failed == 0 ? 0 : 1;
+}
+
+(ReceiptModel Model, Tokenizer? Tokenizer)? LoadModel()
+{
+    if (args.Contains("--synthetic")) return (Gate3Check.Synthetic, SyntheticCheck.Tokenizer);
+    if (OptionValue("--model-dir") is string dir)
+    {
+        Gate2.Loaded l = Gate2.Load(dir);
+        return (new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256)), l.Tokenizer);
+    }
+    if (OptionValue("--model") is string file)
+    {
+        string tokFile = OptionValue("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
+        byte[] tokBytes = File.ReadAllBytes(tokFile);
+        var m = ReceiptModel.FromFiles(File.ReadAllBytes(file), tokBytes);
+        return (m, Tokenizer.Parse(tokBytes, m.Model.Config.VocabSize));
+    }
+    return null;
+}
+
+IsaPath PathOption()
+{
+    string? p = OptionValue("--path");
+    if (p is null) return Int8MatMul.SupportedPaths().Last();
+    if (!Enum.TryParse(p, out IsaPath path) || !Int8MatMul.IsSupported(path)) throw new ArgumentException($"Path {p} is not supported here.");
+    return path;
+}
+
+// Arguments after the command that are neither an option nor an option's value.
+IEnumerable<string> Positional()
+{
+    string[] flags = ["--synthetic", "--no-stop-at-bos", "--verbose"];
+    for (int i = 1; i < args.Length; i++)
+    {
+        if (flags.Contains(args[i])) continue;
+        if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
+        yield return args[i];
+    }
+}
+
+string? OptionValue(string name)
+{
+    int i = Array.IndexOf(args, name);
+    if (i < 0) return null;
+    if (i + 1 >= args.Length) throw new ArgumentException($"{name} needs a value.");
+    return args[i + 1];
+}
+
+static string Slug(string name) =>
+    string.Join('-', name.ToLowerInvariant().Split(name.Where(ch => !char.IsAsciiLetterOrDigit(ch)).Distinct().ToArray(), StringSplitOptions.RemoveEmptyEntries));
+
+/// <summary>The golden file: for each Gate 2 case, the head hash every machine's receipt must have.</summary>
+internal sealed record Gate3Golden(
+    [property: JsonPropertyName("format")] string Format,
+    [property: JsonPropertyName("model_sha256")] string ModelSha256,
+    [property: JsonPropertyName("tokenizer_sha256")] string TokenizerSha256,
+    [property: JsonPropertyName("cases")] Dictionary<string, Gate3GoldenCase> Cases);
+
+internal sealed record Gate3GoldenCase(
+    [property: JsonPropertyName("head_sha256")] string HeadSha256,
+    [property: JsonPropertyName("steps")] int Steps,
+    [property: JsonPropertyName("stop")] string Stop);
+
+// Source-generated, so the trimmed WebAssembly build can read and write the golden file.
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Gate3Golden))]
+internal sealed partial class Gate3Json : JsonSerializerContext;

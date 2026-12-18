@@ -1,0 +1,193 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace DotProof.Receipts;
+
+/// <summary>
+/// Reads and writes receipts and keys as JSON. Digests are lowercase hex, keys and signatures base64. Each record
+/// also carries its hash for people reading the file; a verifier recomputes every hash and rejects a file whose
+/// stored hashes differ, so the stored ones are never trusted.
+/// </summary>
+public static class ReceiptFile
+{
+    public const string PublicKeyFormat = "dotproof-public-key/1";
+    public const string SigningKeyFormat = "dotproof-signing-key/1";
+
+    public static string Write(SealedReceipt receipt)
+    {
+        ReceiptChain c = receipt.Chain;
+        IReadOnlyList<byte[]> hashes = c.RecordHashes();
+        ReceiptHeader h = c.Header;
+        var dto = new ReceiptDto(
+            ReceiptFormat.Format,
+            new HeaderDto(h.Arithmetic, Hex(h.ModelSha256), Hex(h.TokenizerSha256), Hex(h.QuantizedSha256), h.TemperatureQ16,
+                h.Seed.ToString(CultureInfo.InvariantCulture), h.StopAtBos, h.MaxNewTokens, h.PromptTokens, Hex(hashes[0])),
+            [.. c.Steps.Select((s, i) => new StepDto(s.Index, s.Position, s.InputToken, Hex(s.LogitsSha256), s.Token, Hex(hashes[i + 1])))],
+            new EndDto(c.End.StepCount, ReasonName(c.End.Reason), Hex(hashes[^1])),
+            new SealDto(receipt.Seal.PublicKey.KeyIdHex,
+                Convert.ToBase64String(receipt.Seal.PublicKey.MlDsa65), Convert.ToBase64String(receipt.Seal.PublicKey.Ed25519),
+                Convert.ToBase64String(receipt.Seal.MlDsa65Signature), Convert.ToBase64String(receipt.Seal.Ed25519Signature)));
+        return JsonSerializer.Serialize(dto, ReceiptJson.Default.ReceiptDto);
+    }
+
+    /// <summary>
+    /// Parses a receipt file. Throws <see cref="InvalidDataException"/> if it is malformed or any stored hash differs
+    /// from the hash recomputed from the fields. Doesn't check signatures; <see cref="Verifier"/> does.
+    /// </summary>
+    public static SealedReceipt Read(string json)
+    {
+        ReceiptDto dto;
+        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.ReceiptDto) ?? throw new InvalidDataException("Empty receipt."); }
+        catch (JsonException e) { throw new InvalidDataException($"Not a receipt: {e.Message}", e); }
+        if (dto.Format != ReceiptFormat.Format) throw new InvalidDataException($"Unknown receipt format {dto.Format ?? "(none)"}.");
+        HeaderDto hd = Need(dto.Header, "header");
+        if (!ulong.TryParse(Need(hd.Seed, "seed"), NumberStyles.None, CultureInfo.InvariantCulture, out ulong seed))
+            throw new InvalidDataException("The seed is not a whole number.");
+        var header = new ReceiptHeader(Need(hd.Arithmetic, "arithmetic"), Digest(hd.ModelSha256, "model_sha256"),
+            Digest(hd.TokenizerSha256, "tokenizer_sha256"), Digest(hd.QuantizedSha256, "quantized_sha256"),
+            hd.TemperatureQ16, seed, hd.StopAtBos, hd.MaxNewTokens, Need(hd.PromptTokens, "prompt_tokens"));
+        StepDto[] stepDtos = Need(dto.Steps, "steps");
+        var steps = stepDtos.Select(s => new ReceiptStep(s.Index, s.Position, s.InputToken, Digest(s.LogitsSha256, "logits_sha256"), s.Token)).ToArray();
+        EndDto ed = Need(dto.End, "end");
+        var chain = new ReceiptChain(header, steps, new ReceiptEnd(ed.Steps, ParseReason(Need(ed.StopReason, "stop_reason"))));
+
+        IReadOnlyList<byte[]> hashes = chain.RecordHashes();
+        string[] stored = [Need(hd.Hash, "header hash"), .. stepDtos.Select(s => Need(s.Hash, "step hash")), Need(ed.Hash, "end hash")];
+        for (int i = 0; i < hashes.Count; i++)
+        {
+            if (!string.Equals(stored[i], Hex(hashes[i]), StringComparison.Ordinal))
+            {
+                string which = i == 0 ? "header" : i == hashes.Count - 1 ? "end record" : $"step {i - 1}";
+                throw new InvalidDataException($"The {which}'s stored hash differs from its contents.");
+            }
+        }
+
+        SealDto sd = Need(dto.Seal, "seal");
+        var key = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        if (!string.Equals(Need(sd.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException("The seal's key_id differs from its public keys.");
+        return new SealedReceipt(chain, new ReceiptSeal(key, Base64(sd.MlDsa65Signature, "ml_dsa_65_signature"), Base64(sd.Ed25519Signature, "ed25519_signature")));
+    }
+
+    public static string WritePublicKey(ReceiptPublicKey key) => JsonSerializer.Serialize(
+        new PublicKeyDto(PublicKeyFormat, key.KeyIdHex, Convert.ToBase64String(key.MlDsa65), Convert.ToBase64String(key.Ed25519)),
+        ReceiptJson.Default.PublicKeyDto);
+
+    public static ReceiptPublicKey ReadPublicKey(string json)
+    {
+        PublicKeyDto dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.PublicKeyDto) ?? throw new InvalidDataException("Empty key file.");
+        if (dto.Format != PublicKeyFormat) throw new InvalidDataException($"Not a DotProof public key ({dto.Format ?? "no format"}).");
+        var key = new ReceiptPublicKey(Base64(dto.MlDsa65, "ml_dsa_65"), Base64(dto.Ed25519, "ed25519"));
+        if (!string.Equals(Need(dto.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException("The key file's key_id differs from its public keys.");
+        return key;
+    }
+
+    public static string WriteSigningKey(ReceiptSigningKey key) => JsonSerializer.Serialize(
+        new SigningKeyDto(SigningKeyFormat, key.PublicKey.KeyIdHex, Hex(key.MlDsa65Seed()), Hex(key.Ed25519Seed())),
+        ReceiptJson.Default.SigningKeyDto);
+
+    public static ReceiptSigningKey ReadSigningKey(string json)
+    {
+        SigningKeyDto dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.SigningKeyDto) ?? throw new InvalidDataException("Empty key file.");
+        if (dto.Format != SigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
+        var key = new ReceiptSigningKey(Digest(dto.MlDsa65Seed, "ml_dsa_65_seed"), Digest(dto.Ed25519Seed, "ed25519_seed"));
+        if (!string.Equals(Need(dto.KeyId, "key_id"), key.PublicKey.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException("The key file's key_id differs from its keys.");
+        return key;
+    }
+
+    public static string ReasonName(StopReason r) => r switch
+    {
+        StopReason.Bos => "bos",
+        StopReason.TokenLimit => "token_limit",
+        StopReason.ContextFull => "context_full",
+        _ => throw new ArgumentOutOfRangeException(nameof(r)),
+    };
+
+    private static StopReason ParseReason(string s) => s switch
+    {
+        "bos" => StopReason.Bos,
+        "token_limit" => StopReason.TokenLimit,
+        "context_full" => StopReason.ContextFull,
+        _ => throw new InvalidDataException($"Unknown stop_reason {s}."),
+    };
+
+    private static string Hex(byte[] b) => Convert.ToHexStringLower(b);
+
+    private static T Need<T>(T? value, string name) where T : class =>
+        value ?? throw new InvalidDataException($"The receipt has no {name}.");
+
+    private static byte[] Digest(string? hex, string name)
+    {
+        string s = Need(hex, name);
+        if (s.Length != 64 || s.Any(c => !char.IsAsciiHexDigitLower(c) && !char.IsAsciiDigit(c)))
+            throw new InvalidDataException($"{name} is not 64 lowercase hex digits.");
+        return Convert.FromHexString(s);
+    }
+
+    private static byte[] Base64(string? s, string name)
+    {
+        try { return Convert.FromBase64String(Need(s, name)); }
+        catch (FormatException) { throw new InvalidDataException($"{name} is not base64."); }
+    }
+}
+
+internal sealed record ReceiptDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("header")] HeaderDto? Header,
+    [property: JsonPropertyName("steps")] StepDto[]? Steps,
+    [property: JsonPropertyName("end")] EndDto? End,
+    [property: JsonPropertyName("seal")] SealDto? Seal);
+
+internal sealed record HeaderDto(
+    [property: JsonPropertyName("arithmetic")] string? Arithmetic,
+    [property: JsonPropertyName("model_sha256")] string? ModelSha256,
+    [property: JsonPropertyName("tokenizer_sha256")] string? TokenizerSha256,
+    [property: JsonPropertyName("quantized_sha256")] string? QuantizedSha256,
+    [property: JsonPropertyName("temperature_q16")] int TemperatureQ16,
+    [property: JsonPropertyName("seed")] string? Seed, // a string, because JavaScript numbers can't hold every uint64
+    [property: JsonPropertyName("stop_at_bos")] bool StopAtBos,
+    [property: JsonPropertyName("max_new_tokens")] int MaxNewTokens,
+    [property: JsonPropertyName("prompt_tokens")] int[]? PromptTokens,
+    [property: JsonPropertyName("hash")] string? Hash);
+
+internal sealed record StepDto(
+    [property: JsonPropertyName("index")] int Index,
+    [property: JsonPropertyName("position")] int Position,
+    [property: JsonPropertyName("input_token")] int InputToken,
+    [property: JsonPropertyName("logits_sha256")] string? LogitsSha256,
+    [property: JsonPropertyName("token")] int Token,
+    [property: JsonPropertyName("hash")] string? Hash);
+
+internal sealed record EndDto(
+    [property: JsonPropertyName("steps")] int Steps,
+    [property: JsonPropertyName("stop_reason")] string? StopReason,
+    [property: JsonPropertyName("hash")] string? Hash);
+
+internal sealed record SealDto(
+    [property: JsonPropertyName("key_id")] string? KeyId,
+    [property: JsonPropertyName("ml_dsa_65_public_key")] string? MlDsa65PublicKey,
+    [property: JsonPropertyName("ed25519_public_key")] string? Ed25519PublicKey,
+    [property: JsonPropertyName("ml_dsa_65_signature")] string? MlDsa65Signature,
+    [property: JsonPropertyName("ed25519_signature")] string? Ed25519Signature);
+
+internal sealed record PublicKeyDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("key_id")] string? KeyId,
+    [property: JsonPropertyName("ml_dsa_65")] string? MlDsa65,
+    [property: JsonPropertyName("ed25519")] string? Ed25519);
+
+internal sealed record SigningKeyDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("key_id")] string? KeyId,
+    [property: JsonPropertyName("ml_dsa_65_seed")] string? MlDsa65Seed,
+    [property: JsonPropertyName("ed25519_seed")] string? Ed25519Seed);
+
+// Source-generated, so the trimmed WebAssembly build can read and write receipts.
+[JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(ReceiptDto))]
+[JsonSerializable(typeof(PublicKeyDto))]
+[JsonSerializable(typeof(SigningKeyDto))]
+internal sealed partial class ReceiptJson : JsonSerializerContext;

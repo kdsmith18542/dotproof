@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\DotProof.Model\DotProof.Model.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      ML-DSA-65 (FIPS 204) and Ed25519 (RFC 8032), in managed code so signing and checking work on every machine
+      DotProof runs on, WebAssembly included. .NET's own ML-DSA needs OpenSSL 3.5 or a recent Windows and isn't on
+      macOS or WebAssembly, and .NET has no Ed25519.
+    -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DotProof.Kernels.Tests" />
+  </ItemGroup>
+
+</Project>
