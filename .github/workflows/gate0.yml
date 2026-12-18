@@ -1,0 +1,29 @@
+name: gate0
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-isa:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # x64 runs the Scalar, AVX2 and (where the CPU has it) AVX-VNNI paths.
+        # Arm64 Linux and macOS run the Scalar, AdvSimd and dot-product paths.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Show CPU paths and throughput
+        run: dotnet run -c Release --project tools/DotProof.Gate0
+      - name: Test against golden hashes
+        run: dotnet test -c Release

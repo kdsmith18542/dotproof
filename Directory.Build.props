@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <!-- DotProof targets .NET 11. Override with -p:DotProofTfm=net10.0 where only the .NET 10 SDK is installed. -->
+    <DotProofTfm Condition="'$(DotProofTfm)' == ''">net11.0</DotProofTfm>
+    <TargetFramework>$(DotProofTfm)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+</Project>
