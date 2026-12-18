@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DotProof.Kernels;
 using DotProof.Kernels.Conformance;
 
@@ -8,10 +9,12 @@ using DotProof.Kernels.Conformance;
 // the int32 output and the throughput. With --golden it prints only the scalar reference hashes as JSON,
 // which is how tests/DotProof.Kernels.Tests/gate0-golden.json is produced.
 // CI also passes --require (paths this machine must have) and --paths-file (what it had); see below.
+// --check FILE also compares every path's hashes with a golden file, and --sweep runs the length, extreme-value and
+// blocking checks the unit tests make. The WebAssembly job uses both, because the test runner doesn't run there.
 if (args.Contains("--golden"))
 {
-    var golden = Gate0Case.All.ToDictionary(c => c.Name, c => c.Run(IsaPath.Scalar));
-    Console.WriteLine(JsonSerializer.Serialize(golden, new JsonSerializerOptions { WriteIndented = true }));
+    var scalarHashes = Gate0Case.All.ToDictionary(c => c.Name, c => c.Run(IsaPath.Scalar));
+    Console.WriteLine(JsonSerializer.Serialize(scalarHashes, Gate0Json.Default.DictionaryStringString));
     return 0;
 }
 
@@ -51,16 +54,45 @@ if (required is not null)
     }
 }
 
+Dictionary<string, string>? golden = null;
+string? goldenFile = OptionValue("--check");
+if (goldenFile is not null)
+{
+    golden = JsonSerializer.Deserialize(File.ReadAllText(goldenFile), Gate0Json.Default.DictionaryStringString)!;
+}
+
 int mismatches = 0;
 foreach (Gate0Case c in Gate0Case.All)
 {
     string reference = c.Run(IsaPath.Scalar);
+    string? expected = null;
+    if (golden is not null && !golden.TryGetValue(c.Name, out expected))
+    {
+        Console.WriteLine($"{c.Name,-20} NOT IN GOLDEN FILE");
+        mismatches++;
+    }
     foreach (IsaPath path in paths)
     {
         string hash = c.Run(path);
-        bool same = hash == reference;
+        bool same = hash == reference && (expected is null || hash == expected);
         if (!same) mismatches++;
         Console.WriteLine($"{c.Name,-20} {path,-10} {(same ? "same" : "DIFFERENT")} {hash[..16]}");
+    }
+}
+if (golden is not null)
+{
+    Console.WriteLine($"Checked against {Path.GetFileName(goldenFile)}.");
+}
+
+if (args.Contains("--sweep"))
+{
+    Console.WriteLine();
+    foreach (IsaPath path in paths)
+    {
+        var failures = Gate0Sweep.Failures(path).ToList();
+        foreach (string f in failures) Console.WriteLine($"DIFFERENT: {f}");
+        mismatches += failures.Count;
+        Console.WriteLine($"Sweep {path,-10} {(failures.Count == 0 ? "same" : $"{failures.Count} failures")} (lengths 0-300, max K, {Gate0Sweep.Shapes.Count} shapes x threads {string.Join("/", Gate0Sweep.ThreadCounts)})");
     }
 }
 
@@ -102,3 +134,8 @@ string? OptionValue(string name)
     }
     return args[i + 1];
 }
+
+// Source-generated JSON, so the WebAssembly build, which is trimmed, keeps what it needs.
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Dictionary<string, string>))]
+internal sealed partial class Gate0Json : JsonSerializerContext;
