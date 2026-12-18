@@ -30,10 +30,11 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 
 Results are exact for K up to 131,071 (`K x 128 x 128 < 2^31`).
 
-`tests/DotProof.Kernels.Tests/gate0-golden.json` holds SHA-256 hashes of the scalar results. CI runs every supported path on x64 Linux, Arm64 Linux, macOS (Apple silicon) and Windows, and checks each one against the same hashes.
+`tests/DotProof.Kernels.Tests/gate0-golden.json` holds SHA-256 hashes of the scalar results. CI runs every supported path on x64 Linux, Arm64 Linux, macOS (Apple silicon) and Windows, and checks each one against the same hashes. Each CI machine must have the paths its architecture always has (`--require`), and a final job checks that all five paths ran somewhere. AVX-VNNI depends on which x64 CPU the runner gets, so if no runner had it, that job warns instead of failing.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate0           # hashes per path + throughput
+dotnet run -c Release --project tools/DotProof.Gate0 -- --require Scalar,Avx2   # fail if a path is missing here
 dotnet run -c Release --project tools/DotProof.Gate0 -- --golden   # regenerate golden hashes
 dotnet test -c Release
 ```
