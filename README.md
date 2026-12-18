@@ -11,7 +11,7 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 | Gate | Goal | State |
 | --- | --- | --- |
 | 0 | int8 matmul bit-identical across ISAs | In progress |
-| 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | Not started |
+| 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | In progress |
 | 2 | One small model end to end, identical tokens on x64 and Arm64 | Not started |
 | 3 | Receipts and verifier | Not started |
 | 4 | Budget planner, tile store, signed manifests | Not started |
@@ -40,6 +40,37 @@ dotnet run -c Release --project tools/DotProof.Gate0 -- --require Scalar,Avx2   
 dotnet run -c Release --project tools/DotProof.Gate0 -- --golden   # regenerate golden hashes
 dotnet test -c Release
 ```
+
+## Gate 1
+
+Fixed-point versions of the other operations in a Llama-style layer. They use integer arithmetic only, with no floating point anywhere, so every CPU gives the same bits.
+
+| Format | Type | Value | Used for |
+| --- | --- | --- | --- |
+| Q16.16 | `int` | raw / 2^16, range ±32768, step about 1.5e-5 | activations in and out of RMSNorm, SiLU and RoPE; RMSNorm gains; softmax logits |
+| Q2.30 | `int` | raw / 2^30 (1.0 is 2^30) | softmax probabilities |
+| Q32.32 | `long` | raw / 2^32 | the RMSNorm epsilon (1e-5 is 42950) |
+
+| Operation | Method | Max error vs double |
+| --- | --- | --- |
+| `RmsNorm.Apply` | exact 128-bit sum of squares, exact integer square root, one 32-bit reciprocal per vector | 0.5 Q16.16 steps |
+| `Softmax.Apply` | subtract the max, e^x from a 256-entry table of 2^(j/256) plus a cubic, divide by the sum | 0.52 Q30 steps |
+| `Silu.Apply` | x · 1/(1 + e^-x) with the same e^x | 0.5 Q16.16 steps |
+| `Rope.Apply` | angle = position × frequency modulo 2^64 turns (exact wrap), cos/sin from a 1024-entry Q40 table plus a Taylor step | 0.5 Q16.16 steps |
+
+Every result is rounded half up (add half a step, then shift right) and clamped to the int32 range. `RopeTable` holds the frequencies base^(-2i/d) for one head size and base, and supports both pair layouts (`Interleaved`, as in the original Llama code, and `Half`, as in Hugging Face Llama and Qwen).
+
+The lookup tables (2^(j/256), cos and sin, RoPE frequencies) are built at startup with 128-bit `BigInteger` arithmetic, so they are the same everywhere; tests also check that the 2^(j/256) table is correctly rounded and that the cos and sin tables have their exact symmetries. These operations are linear in their input, so they have one scalar implementation and no per-ISA paths.
+
+`tests/DotProof.Kernels.Tests/gate1-golden.json` holds SHA-256 hashes of 31 cases (the tables, normal inputs, zeros, int32 extremes, positions up to 2^31 − 1). CI runs them on every machine, and checks each operation against a double-precision reference within the bounds above.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate1                  # hashes, accuracy, timings
+dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
+dotnet run -c Release --project tools/DotProof.Gate1 -- --golden      # regenerate golden hashes
+```
+
+## Building
 
 The projects target `net11.0`. To build with only the .NET 10 SDK, add `-p:DotProofTfm=net10.0`.
 

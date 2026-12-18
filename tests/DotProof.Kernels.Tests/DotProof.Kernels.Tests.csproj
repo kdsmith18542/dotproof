@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <None Include="gate0-golden.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="gate1-golden.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
