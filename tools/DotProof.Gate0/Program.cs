@@ -60,7 +60,7 @@ foreach (Gate0Case c in Gate0Case.All)
         string hash = c.Run(path);
         bool same = hash == reference;
         if (!same) mismatches++;
-        Console.WriteLine($"{c.Name,-20} {path,-8} {(same ? "same" : "DIFFERENT")} {hash[..16]}");
+        Console.WriteLine($"{c.Name,-20} {path,-10} {(same ? "same" : "DIFFERENT")} {hash[..16]}");
     }
 }
 
@@ -84,7 +84,7 @@ foreach (IsaPath path in paths)
         sw.Stop();
         double gops = 2.0 * m * n * k * reps / sw.Elapsed.TotalSeconds / 1e9;
         string label = threads == 1 ? "single thread" : $"up to {threads} threads";
-        Console.WriteLine($"{path,-8} {gops,8:F2} GOP/s ({label}, informational)");
+        Console.WriteLine($"{path,-10} {gops,8:F2} GOP/s ({label}, informational)");
     }
 }
 
