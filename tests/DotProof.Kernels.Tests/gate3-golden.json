@@ -2,5 +2,31 @@
   "format": "dotproof-receipt/1",
   "model_sha256": "b0a507e7ad0f626624f17112325e66691f9076d622e1d3274d103d00299f2696",
   "tokenizer_sha256": "037cb335abb25d1fa9e8ecae30ed2a3a8ace9302862ebcdc05d51a6bbb10c312",
-  "cases": {}
+  "cases": {
+    "greedy: Once upon a time": {
+      "head_sha256": "f8fe283b2e800a0221b943d4490e92c096384ea4726066e42bb082066ced5adf",
+      "steps": 256,
+      "stop": "token_limit"
+    },
+    "sampled T=1 seed 42: Once upon a time": {
+      "head_sha256": "226302f6a083d929ac0349488db8abd5e3499d77ce156d630773ae6117a13ff4",
+      "steps": 256,
+      "stop": "token_limit"
+    },
+    "greedy: empty prompt": {
+      "head_sha256": "099ac533bac09c3e9e3844d9d7c58edcf02240918cb9f7acad93a37560a9145b",
+      "steps": 256,
+      "stop": "token_limit"
+    },
+    "sampled T=0.75 seed 7: Lily wanted": {
+      "head_sha256": "0461686c77b2a7790a062649d063c45187e7e0cfacd1903a689fbe7fec9fbc2a",
+      "steps": 256,
+      "stop": "token_limit"
+    },
+    "greedy: full 512-token context": {
+      "head_sha256": "9c8fbb18fafa137c8bf90bedcef1795db6634b8a5403bb19bb12da8277ce51c6",
+      "steps": 506,
+      "stop": "context_full"
+    }
+  }
 }
