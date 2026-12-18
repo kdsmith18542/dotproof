@@ -108,7 +108,9 @@ jobs:
           echo "| Path | Ran on |" >> "$GITHUB_STEP_SUMMARY"
           echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
           for p in $(cut -f1 "${files[@]}" | sort -u); do
-            ran=$(grep -lx "${p}"$'\t'"supported" "${files[@]}" | sed 's|^paths/gate0-paths-||; s|\.txt$||' | paste -sd, -)
+            # grep exits 1 when no runner had the path; "|| true" keeps -e/pipefail from ending the step
+            # there, so the warning branches below can run.
+            ran=$({ grep -lx "${p}"$'\t'"supported" "${files[@]}" || true; } | sed 's|^paths/gate0-paths-||; s|\.txt$||' | paste -sd, -)
             echo "| $p | ${ran:-none} |" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$ran" ]; then
               echo "$p ran on: $ran"
