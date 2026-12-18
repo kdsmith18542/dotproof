@@ -50,6 +50,14 @@ jobs:
           dotnet run -c Release --project tools/DotProof.Gate3 --
           --model-dir models --require ${{ matrix.require }}
           --check tests/DotProof.Kernels.Tests/gate3-golden.json --receipts-out receipts-${{ matrix.os }}
+      # Gate 4 cuts each model into hashed tiles, checks its signed manifest and that tampered ones fail, runs it under
+      # memory budgets on every path (the bits must not change), and keeps the manifests and receipts recorded from
+      # tiles so the cross-verify job can check them against tiles it builds itself.
+      - name: Gate 4, budget planner, tile store and signed manifests
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate4 --
+          --model-dir models --require ${{ matrix.require }}
+          --check tests/DotProof.Kernels.Tests/gate4-golden.json --manifests-out manifests-${{ matrix.os }}
       - name: Test against golden hashes
         run: dotnet test -c Release
         env:
@@ -65,8 +73,13 @@ jobs:
           name: receipts-${{ matrix.os }}
           path: receipts-${{ matrix.os }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifests-${{ matrix.os }}
+          path: manifests-${{ matrix.os }}
+          if-no-files-found: error
 
-  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0, 2 and 3 runners for
+  # The PackedSimd path runs only when .NET itself runs on WebAssembly. These jobs build the Gate 0, 2, 3 and 4 runners for
   # browser-wasm and run it under Node.js, once in the interpreter and once compiled ahead of time (AOT), because
   # the two turn PackedSimd calls into WebAssembly SIMD differently. The xunit tests don't run on WebAssembly,
   # so --check and --sweep make the golden-hash and shape checks the tests would make.
@@ -126,6 +139,17 @@ jobs:
           -outdir /work/receipts=receipts-wasm-${{ matrix.mode }}
           --
           --model-dir /work/models --require Scalar,PackedSimd --check /work/gate3-golden.json --receipts-out /work/receipts
+      - name: Build the Gate 4 runner for WebAssembly
+        run: dotnet publish tools/DotProof.Gate4.Wasm -c Release -p:RunAOTCompilation=${{ matrix.aot }} -o artifacts/wasm-gate4
+      - name: Run Gate 4 on WebAssembly against golden hashes
+        run: >-
+          node artifacts/wasm-gate4/wwwroot/run.mjs
+          -in models/stories260K.bin=/work/models/stories260K.bin
+          -in models/tok512.bin=/work/models/tok512.bin
+          -in tests/DotProof.Kernels.Tests/gate4-golden.json=/work/gate4-golden.json
+          -outdir /work/manifests=manifests-wasm-${{ matrix.mode }}
+          --
+          --model-dir /work/models --require Scalar,PackedSimd --check /work/gate4-golden.json --manifests-out /work/manifests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate0-paths-wasm-${{ matrix.mode }}
@@ -136,10 +160,17 @@ jobs:
           name: receipts-wasm-${{ matrix.mode }}
           path: receipts-wasm-${{ matrix.mode }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifests-wasm-${{ matrix.mode }}
+          path: manifests-wasm-${{ matrix.mode }}
+          if-no-files-found: error
 
   # A receipt made on one machine must verify on another. Each of these runners replays every receipt the other
   # jobs wrote (x64, Arm64, macOS, Windows and WebAssembly), trusting only the public key that came with that set,
   # checks that no set verifies under another set's key, and runs the keygen, record and verify commands end to end.
+  # It does the same for the Gate 4 manifests and receipts, against tiles it builds from its own copy of the model
+  # and under a memory budget that streams every layer.
   cross-verify:
     name: cross-verify on ${{ matrix.os }}
     needs: [cross-isa, wasm]
@@ -193,6 +224,56 @@ jobs:
           if cmp -s story.receipt.json bad.receipt.json; then echo "::error::The edit changed nothing."; exit 1; fi
           if gate3 verify --trust keys/public-key.json --model-dir models bad.receipt.json; then
             echo "::error::A changed receipt verified."; exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: manifests-*
+          path: manifests
+      - name: Build the Gate 4 runner
+        run: dotnet build -c Release tools/DotProof.Gate4
+      - name: Check every manifest and receipt from every machine against local tiles
+        run: |
+          gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
+          gate4 tiles --synthetic --tile-bytes 1024 --out tiles-synthetic
+          gate4 tiles --model-dir models --tile-bytes 4096 --out tiles-stories260k
+          sets=(manifests/*/)
+          if [ ${#sets[@]} -lt 6 ]; then echo "::error::Expected manifests from 6 jobs, found ${#sets[@]}."; exit 1; fi
+          for d in "${sets[@]}"; do
+            echo "== $d"
+            for m in synthetic stories260k; do
+              gate4 verify-manifest --trust "$d/public-key.json" --tiles tiles-$m "$d/$m.manifest.json"
+              gate4 verify --trust "$d/public-key.json" --manifest "$d/$m.manifest.json" --tiles tiles-$m --memory 200k \
+                "$d/$m.receipt.json"
+              gate4 verify --trust "$d/public-key.json" --manifest "$d/$m.manifest.json" --tiles tiles-$m --memory 200k \
+                --replay spot "$d/$m.receipt.json"
+            done
+          done
+      - name: A manifest doesn't verify under another machine's key
+        run: |
+          gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
+          sets=(manifests/*/)
+          if gate4 verify-manifest --trust "${sets[0]}/public-key.json" "${sets[1]}/stories260k.manifest.json"; then
+            echo "::error::A manifest from ${sets[1]} verified under the key from ${sets[0]}."; exit 1
+          fi
+      - name: tiles, plan, record and verify
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
+          gate3 keygen --out keys4
+          gate4 tiles --model-dir models --tile-bytes 4096 --key keys4/signing-key.json --manifest story.manifest.json --out tiles
+          gate4 plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memory 200k --sampling
+          gate4 record --key keys4/signing-key.json --manifest story.manifest.json --tiles tiles --tokenizer models/tok512.bin \
+            --prompt "Once upon a time" --steps 48 --temperature-q16 65536 --seed 7 --memory 200k --out story4.receipt.json
+          gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --verbose story4.receipt.json
+          gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --replay spot story4.receipt.json
+          # Change one byte of one tile: the manifest check and a full replay must both fail.
+          tiles=(tiles/*)
+          printf 'X' | dd of="${tiles[0]}" bs=1 seek=7 conv=notrunc
+          if gate4 verify-manifest --trust keys4/public-key.json --tiles tiles story.manifest.json; then
+            echo "::error::A manifest verified against a damaged tile."; exit 1
+          fi
+          if gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles story4.receipt.json; then
+            echo "::error::A receipt verified against a damaged tile."; exit 1
           fi
 
   coverage:

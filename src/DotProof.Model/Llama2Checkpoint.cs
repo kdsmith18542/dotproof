@@ -10,6 +10,24 @@ public sealed record ModelConfig(int Dim, int HiddenDim, int Layers, int Heads, 
 
     /// <summary>Width of the key and value projections (grouped-query attention uses fewer heads for K and V).</summary>
     public int KvDim => KvHeads * HeadSize;
+
+    /// <summary>
+    /// Why this config can't be run, or null. The same rules the checkpoint header is held to, plus limits that keep
+    /// every tensor within one .NET array; used for configs read from places other than a checkpoint, such as a manifest.
+    /// </summary>
+    public string? Problem()
+    {
+        if (Dim <= 0 || HiddenDim <= 0 || Layers <= 0 || Heads <= 0 || KvHeads <= 0 || VocabSize <= 0 || SeqLen <= 0)
+            return "every size must be positive";
+        if (Dim % Heads != 0 || Heads % KvHeads != 0 || (Dim / Heads) % 2 != 0)
+            return "dim must split into an even head size, and heads into key/value heads";
+        if (Dim > Kernels.Int8MatMul.MaxK || HiddenDim > Kernels.Int8MatMul.MaxK) return $"dim and hidden_dim are at most {Kernels.Int8MatMul.MaxK}";
+        if (SeqLen > 1 << 20) return "seq_len is at most 2^20";
+        if (Layers > 1 << 16) return "at most 2^16 layers";
+        if ((long)VocabSize * Dim > Array.MaxLength || (long)HiddenDim * Dim > Array.MaxLength || (long)SeqLen * Layers * KvDim > Array.MaxLength)
+            return "a tensor or the key/value cache would not fit in one array";
+        return null;
+    }
 }
 
 /// <summary>

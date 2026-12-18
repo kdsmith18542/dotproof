@@ -26,6 +26,7 @@
     <None Include="gate3-golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate3-fixture.receipt.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate3-fixture.public-key.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="gate4-golden.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

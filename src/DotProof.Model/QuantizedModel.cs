@@ -42,7 +42,7 @@ public sealed record QuantLayer(int[] AttNorm, QuantMatrix Wq, QuantMatrix Wk, Q
 /// A Llama 2 style model with int8 weight matrices and Q16.16 norm gains, built from a float32 checkpoint
 /// with integer-only rounding (<see cref="ExactQuant"/>), so it is the same on every machine.
 /// </summary>
-public sealed class QuantizedModel
+public sealed class QuantizedModel : IModelWeights
 {
     public ModelConfig Config { get; }
 
@@ -53,6 +53,9 @@ public sealed class QuantizedModel
 
     /// <summary>Output projection [vocab, dim]; the same object as <see cref="Embedding"/> when the checkpoint shares them.</summary>
     public QuantMatrix Classifier { get; }
+
+    /// <summary>Layer <paramref name="index"/>; all layers are in memory.</summary>
+    public QuantLayer Layer(int index) => Layers[index];
 
     private QuantizedModel(ModelConfig config, QuantMatrix embedding, QuantLayer[] layers, int[] finalNorm, QuantMatrix classifier)
     {
@@ -113,7 +116,7 @@ public sealed class QuantizedModel
         return Convert.ToHexStringLower(h.GetHashAndReset());
     }
 
-    private static void Append(IncrementalHash h, QuantMatrix m)
+    internal static void Append(IncrementalHash h, QuantMatrix m)
     {
         h.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(m.Values.AsSpan()));
         var buf = new byte[8 * m.Scales.Length];

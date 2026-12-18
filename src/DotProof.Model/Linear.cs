@@ -85,4 +85,7 @@ public sealed class Scratch
     public Span<sbyte> Int8(int n) => (_i8.Length >= n ? _i8 : _i8 = new sbyte[n]).AsSpan(0, n);
     public Span<int> Int32(int n) => (_i32.Length >= n ? _i32 : _i32 = new int[n]).AsSpan(0, n);
     public Span<long> Long(int n) => (_i64.Length >= n ? _i64 : _i64 = new long[n]).AsSpan(0, n);
+
+    /// <summary>Bytes the buffers hold now.</summary>
+    public long Bytes => _i8.Length + 4L * _i32.Length + 8L * _i64.Length;
 }

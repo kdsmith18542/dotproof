@@ -14,7 +14,7 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 | 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | In progress |
 | 2 | One small model end to end, identical tokens on x64 and Arm64 | In progress |
 | 3 | Receipts and verifier | In progress |
-| 4 | Budget planner, tile store, signed manifests | Not started |
+| 4 | Budget planner, tile store, signed manifests | In progress |
 
 ## Gate 0
 
@@ -147,6 +147,33 @@ dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/publ
 ```
 
 `tools/DotProof.Gate3.Wasm` builds the same runner for WebAssembly; its `run.mjs` also takes `-outdir` to copy the receipts out.
+
+## Gate 4
+
+A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and `src/DotProof.Receipts`. Together they let a machine with less memory than the model run it, bit for bit, and let anyone check that the weights it streamed are the ones the publisher signed.
+
+**Tiles.** A model is cut into tiles of at most a chosen size (256 KiB by default; the conformance runs use 1 KiB and 4 KiB so small models still have many). Each matrix becomes tiles of whole int8 rows followed by tiles of its int64 row scales, and each norm becomes tiles of int32 gains. A tile's id is the SHA-256 of its bytes, so a store can only lose or damage a tile, never swap in another: every tile read is checked against its id and expected length. Tensors appear in a fixed order (`embedding`, then `layers.{l}.attention_norm`, `wq`, `wk`, `wv`, `wo`, `ffn_norm`, `w1`, `w2`, `w3` for each layer, `final_norm`, `classifier`), and the integer model's Gate 3 hash can be recomputed from the tiles alone.
+
+**Manifests.** A manifest (`dotproof-manifest/1`) lists the model config, the tile size, the checkpoint, tokenizer and integer-model hashes, and every tensor's shape and tile ids in order. It is sealed exactly like a receipt, with both ML-DSA-65 and Ed25519 and the same keys, but over its own tag (`dotproof/manifest/1/seal`) and ML-DSA context (`dotproof-manifest/1`), so a receipt seal can never pass as a manifest seal or the other way round. Verifying a manifest checks the trusted key, both signatures and that the layout is the one DotProof writes for that config; given a tile store it also reads every tile and checks the integer-model hash. Receipt files are unchanged from Gate 3: a receipt recorded from tiles is byte-identical to one recorded from the checkpoint, and the verifier can replay it from tiles.
+
+**Planner.** Given a manifest, a run (prompt length, tokens to generate, sampling or not) and a budget (bytes and, optionally, multiply-adds), the planner keeps as many layers in memory as fit, then batches as many prompt tokens per forward pass as fit, and sizes the key/value cache to the positions the run can actually reach. Layers that don't fit are streamed through one layer-sized buffer. It predicts exactly the bytes held, the multiply-adds done and the bytes read from the store, and the tests check those numbers against what the run really allocates and reads. If nothing fits it says how much memory the smallest plan needs; with a compute limit it says how many tokens fit. Every plan gives the same bits. The planner also picks spot-check steps for a verifier: random steps (from the verifier's own seed) until a compute budget is used up.
+
+These are my design choices; the roadmap names only the gate. Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer.
+
+**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store, cache eviction across runs or prefetching. Streamed layers are re-read on every forward pass, so tight budgets trade memory for store reads. There is no key rotation or revocation, as in Gate 3.
+
+The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and another runner verifies them all against tiles it builds itself.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate4 -- --check tests/DotProof.Kernels.Tests/gate4-golden.json   # model from the Gate 2 runner's --fetch
+dotnet run -c Release --project tools/DotProof.Gate4 -- tiles --model-dir models --tile-bytes 4096 --key keys/signing-key.json --manifest story.manifest.json --out tiles
+dotnet run -c Release --project tools/DotProof.Gate4 -- plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memory 200k   # stories260K needs 166 KB this way, streaming every layer
+dotnet run -c Release --project tools/DotProof.Gate4 -- verify-manifest --trust keys/public-key.json --tiles tiles story.manifest.json
+dotnet run -c Release --project tools/DotProof.Gate4 -- record --key keys/signing-key.json --manifest story.manifest.json --tiles tiles --tokenizer models/tok512.bin --prompt "Once upon a time" --steps 48 --memory 200k --out story.receipt.json
+dotnet run -c Release --project tools/DotProof.Gate4 -- verify --trust keys/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --replay spot story.receipt.json
+```
+
+Keys come from the Gate 3 runner's `keygen`. `tools/DotProof.Gate4.Wasm` builds the same runner for WebAssembly; its `run.mjs` takes `-outdir` to copy the manifests out.
 
 ## Building
 
