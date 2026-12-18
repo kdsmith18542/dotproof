@@ -30,6 +30,8 @@ Planned components: integer kernels, a conformance harness, a budget planner and
 
 Results are exact for K up to 131,071 (`K x 128 x 128 < 2^31`).
 
+The vector paths work in blocks: each step computes a 2 x 4 tile of C from 4 KiB slices of K, so rows are loaded once per tile instead of once per output and stay in cache. `Multiply` has an overload with `maxThreads` that splits C into tiles across up to that many threads (the default is the calling thread only; small multiplies stay on one thread). Each output is computed whole by one thread, and integer sums are exact, so the result is bit-identical to Scalar for any thread count and any scheduling. Scalar stays the plain reference loop.
+
 `tests/DotProof.Kernels.Tests/gate0-golden.json` holds SHA-256 hashes of the scalar results. CI runs every supported path on x64 Linux, Arm64 Linux, macOS (Apple silicon) and Windows, and checks each one against the same hashes. Each CI machine must have the paths its architecture always has (`--require`), and a final job checks that all five paths ran somewhere. AVX-VNNI depends on which x64 CPU the runner gets, so if no runner had it, that job warns instead of failing.
 
 ```sh

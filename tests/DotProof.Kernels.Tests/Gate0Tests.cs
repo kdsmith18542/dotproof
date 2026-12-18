@@ -71,6 +71,45 @@ public class Gate0Tests
         }
     }
 
+    // Shapes around the 2×4 tile, the 64-row × 256-column work item and the 4096-byte K block,
+    // plus empty ones. The last few are large enough to be split across threads.
+    public static TheoryData<int, int, int> BlockingShapes() => new()
+    {
+        { 0, 5, 10 }, { 5, 0, 10 }, { 4, 4, 0 }, { 1, 1, 1 }, { 2, 4, 16 }, { 3, 5, 17 },
+        { 1, 257, 33 }, { 65, 7, 4097 }, { 5, 9, 8223 }, { 130, 300, 40 },
+        { 64, 256, 4096 }, { 65, 257, 4127 }, { 1, 1000, 5000 }, { 70, 520, 300 }, { 128, 512, 256 },
+    };
+
+    [Theory]
+    [MemberData(nameof(BlockingShapes))]
+    public void Blocked_and_threaded_paths_match_scalar(int m, int n, int k)
+    {
+        var rng = new SplitMix64((ulong)(m * 1_000_003 + n * 1009 + k));
+        var a = new sbyte[m * k];
+        var bT = new sbyte[n * k];
+        rng.Fill(a);
+        rng.Fill(bT);
+        var expected = new int[m * n];
+        Int8MatMul.Multiply(IsaPath.Scalar, a, bT, expected, m, n, k);
+        foreach (IsaPath path in Int8MatMul.SupportedPaths())
+        {
+            foreach (int threads in new[] { 1, 2, 3, 8 })
+            {
+                var c = new int[m * n];
+                Array.Fill(c, 0x5A5A5A5A); // every output must be overwritten
+                Int8MatMul.Multiply(path, a, bT, c, m, n, k, threads);
+                Assert.True(c.AsSpan().SequenceEqual(expected), $"{path} with {threads} threads differs from Scalar at {m}x{n}x{k}.");
+            }
+        }
+    }
+
+    [Fact]
+    public void Thread_count_below_one_is_refused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            Int8MatMul.Multiply(IsaPath.Scalar, new sbyte[16], new sbyte[16], new int[1], 1, 1, 16, 0));
+    }
+
     [Fact]
     public void K_above_the_exactness_bound_is_refused()
     {
