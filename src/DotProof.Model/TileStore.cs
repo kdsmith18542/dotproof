@@ -85,6 +85,108 @@ public sealed class MemoryTileStore : ITileStore
     public bool Remove(ReadOnlySpan<byte> id) => _tiles.Remove(Convert.ToHexStringLower(id));
 }
 
+/// <summary>
+/// An in-memory cache in front of another store, holding at most a chosen number of bytes and evicting the least
+/// recently used tile first. A streamed layer's tiles, the pass that hashes the integer model, and a later run in
+/// the same process are then served from memory instead of re-reading the underlying store. The cache is only an
+/// optimization: <see cref="TileReader"/> still checks every tile against its id, cache hits included, and still
+/// counts every tile it is handed, so a plan's predicted reads are the same with or without a cache. A tile larger
+/// than the cache, or larger than the caller's destination buffer (so only part of it arrived), is never cached.
+/// </summary>
+public sealed class CachingTileStore : ITileStore
+{
+    private readonly ITileStore _inner;
+    private readonly Dictionary<string, (byte[] Payload, LinkedListNode<string> Node)> _tiles = [];
+    private readonly LinkedList<string> _order = []; // most recently used first
+    private readonly object _gate = new();
+    private long _bytes;
+    private long _hits;
+    private long _underlyingTiles;
+    private long _underlyingBytes;
+
+    public CachingTileStore(ITileStore inner, long capacityBytes)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacityBytes);
+        (_inner, CapacityBytes) = (inner, capacityBytes);
+    }
+
+    public long CapacityBytes { get; }
+    public long CachedBytes { get { lock (_gate) return _bytes; } }
+    public int CachedTiles { get { lock (_gate) return _tiles.Count; } }
+    public long Hits { get { lock (_gate) return _hits; } }
+
+    /// <summary>Tiles actually fetched from the underlying store.</summary>
+    public long UnderlyingTilesRead { get { lock (_gate) return _underlyingTiles; } }
+    public long UnderlyingBytesRead { get { lock (_gate) return _underlyingBytes; } }
+
+    public bool IsCached(ReadOnlySpan<byte> id)
+    {
+        lock (_gate) return _tiles.ContainsKey(Convert.ToHexStringLower(id));
+    }
+
+    public long Read(ReadOnlySpan<byte> id, Span<byte> destination)
+    {
+        string key = Convert.ToHexStringLower(id);
+        lock (_gate)
+        {
+            if (_tiles.TryGetValue(key, out (byte[] Payload, LinkedListNode<string> Node) entry))
+            {
+                _order.Remove(entry.Node);
+                _order.AddFirst(entry.Node);
+                _hits++;
+                entry.Payload.AsSpan(0, Math.Min(entry.Payload.Length, destination.Length)).CopyTo(destination);
+                return entry.Payload.Length;
+            }
+        }
+        long length = _inner.Read(id, destination);
+        if (length < 0) return -1;
+        lock (_gate)
+        {
+            _underlyingTiles++;
+            _underlyingBytes += length;
+            if (length <= destination.Length && length <= CapacityBytes) Put(key, destination[..(int)length].ToArray());
+        }
+        return length;
+    }
+
+    public void Write(ReadOnlySpan<byte> id, ReadOnlySpan<byte> payload)
+    {
+        _inner.Write(id, payload);
+        string key = Convert.ToHexStringLower(id);
+        lock (_gate)
+        {
+            if (payload.Length > CapacityBytes) Remove(key);
+            else Put(key, payload.ToArray());
+        }
+    }
+
+    // The caller holds the gate and the payload fits the cache on its own.
+    private void Put(string key, byte[] payload)
+    {
+        Remove(key);
+        while (_bytes + payload.Length > CapacityBytes && _order.Last is LinkedListNode<string> last)
+        {
+            _bytes -= _tiles[last.Value].Payload.Length;
+            _tiles.Remove(last.Value);
+            _order.RemoveLast();
+        }
+        LinkedListNode<string> node = _order.AddFirst(key);
+        _tiles[key] = (payload, node);
+        _bytes += payload.Length;
+    }
+
+    private void Remove(string key)
+    {
+        if (_tiles.TryGetValue(key, out (byte[] Payload, LinkedListNode<string> Node) entry))
+        {
+            _bytes -= entry.Payload.Length;
+            _tiles.Remove(key);
+            _order.Remove(entry.Node);
+        }
+    }
+}
+
 /// <summary>Why a tile couldn't be used.</summary>
 public enum TileProblem
 {

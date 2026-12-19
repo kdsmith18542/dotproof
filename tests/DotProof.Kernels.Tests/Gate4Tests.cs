@@ -118,6 +118,69 @@ public class Gate4Tests
     }
 
     [Fact]
+    public void A_tile_cache_evicts_least_recently_used_and_never_caches_oversize_or_missing_tiles()
+    {
+        var inner = new MemoryTileStore();
+        byte[] a = [1, 1, 1, 1], b = [2, 2, 2, 2], c = [3, 3, 3, 3], big = [7, 7, 7, 7, 7, 7, 7, 7, 7];
+        byte[] aId = SHA256.HashData(a), bId = SHA256.HashData(b), cId = SHA256.HashData(c), bigId = SHA256.HashData(big);
+        foreach ((byte[] id, byte[] payload) in new[] { (aId, a), (bId, b), (cId, c), (bigId, big) }) inner.Write(id, payload);
+        var cache = new CachingTileStore(inner, 8); // holds two 4-byte tiles
+        var buffer = new byte[16];
+
+        Assert.Equal(4, cache.Read(aId, buffer)); // miss
+        Assert.Equal(a, buffer[..4]);
+        Assert.Equal(4, cache.Read(bId, buffer)); // miss
+        Assert.Equal(4, cache.Read(aId, buffer)); // hit: a is now most recently used
+        Assert.Equal(4, cache.Read(cId, buffer)); // miss: evicts b, not a
+        Assert.False(cache.IsCached(bId));
+        Assert.True(cache.IsCached(aId) && cache.IsCached(cId));
+        Assert.Equal(1, cache.Hits);
+        Assert.Equal(3, cache.UnderlyingTilesRead);
+        Assert.Equal(12, cache.UnderlyingBytesRead);
+        Assert.Equal(8, cache.CachedBytes);
+        Assert.Equal(2, cache.CachedTiles);
+
+        Assert.Equal(9, cache.Read(bigId, buffer)); // larger than the cache: fetched, never cached
+        Assert.False(cache.IsCached(bigId));
+        Assert.Equal(4, cache.UnderlyingTilesRead);
+        Assert.Equal(-1, cache.Read(SHA256.HashData(new byte[] { 42 }), buffer)); // missing: not cached, not counted
+        Assert.Equal(4, cache.UnderlyingTilesRead);
+
+        byte[] d = [5, 5];
+        byte[] dId = SHA256.HashData(d);
+        cache.Write(dId, d); // write-through, and cached by evicting a (now least recently used)
+        Assert.False(cache.IsCached(aId));
+        Assert.True(cache.IsCached(dId));
+        Assert.Equal(2, inner.Read(dId, buffer));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CachingTileStore(inner, 0));
+    }
+
+    [Fact]
+    public void A_cached_store_gives_the_same_receipt_and_reads_the_store_once_across_runs()
+    {
+        (ModelManifest m, MemoryTileStore store) = Synthetic.Value;
+        SealedManifest sealedManifest = ReceiptSigningKey.Generate().Seal(m);
+        var cache = new CachingTileStore(store, store.TotalBytes);
+
+        ReceiptModel Tiled() => ReceiptModel.FromManifest(sealedManifest, cache, 0);
+        ReceiptChain Record(ReceiptModel model) => Recorder.Record(model, Gate4Check.Synthetic.Prompt, Gate4Check.Synthetic.Steps, 0, 0, stopAtBos: false);
+
+        ReceiptModel firstModel = Tiled();
+        ReceiptChain first = Record(firstModel);
+        Assert.Equal(Gate3Check.SyntheticGreedyHead, Convert.ToHexStringLower(first.HeadHash()));
+        Assert.True(cache.Hits > 0, "streamed layers re-read in the first run should hit the cache");
+        Assert.True(cache.UnderlyingTilesRead < ((TiledWeights)firstModel.Model).TilesRead,
+            "the cache should fetch fewer tiles from the store than the reader was handed");
+        long tilesAfterFirst = cache.UnderlyingTilesRead, bytesAfterFirst = cache.UnderlyingBytesRead;
+
+        // A second run through the same cache (the hash pass included) reads nothing from the underlying store.
+        ReceiptChain second = Record(Tiled());
+        Assert.Equal(first.HeadHash(), second.HeadHash());
+        Assert.Equal(tilesAfterFirst, cache.UnderlyingTilesRead);
+        Assert.Equal(bytesAfterFirst, cache.UnderlyingBytesRead);
+    }
+
+    [Fact]
     public void Tiled_weights_refuse_a_manifest_that_does_not_match_its_config()
     {
         (ModelManifest m, MemoryTileStore store) = Synthetic.Value;

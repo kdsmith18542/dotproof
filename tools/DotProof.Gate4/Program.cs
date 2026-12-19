@@ -28,13 +28,13 @@ using DotProof.Receipts.Conformance;
 //   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] MODEL
 //          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key
 //   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling]
-//   verify-manifest --trust FILE [--tiles DIR] [--verbose] MANIFEST...
+//   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
 //          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
-//          [--password-env VAR]
+//          [--password-env VAR] [--tile-cache BYTES]
 //          --password-env VAR gives the password of an encrypted signing key from environment variable VAR
 //          (keygen is the Gate 3 runner's); without it a plain signing-key file is read as before
-//   verify --trust FILE --manifest FILE --tiles DIR [--memory BYTES] [--replay full|spot|steps|none] [--at 0,5,-1]
+//   verify --trust FILE --manifest FILE --tiles DIR [--memory BYTES] [--replay full|spot|steps|none] [--at 0,5,-1] [--tile-cache BYTES]
 //          [--spot-macs N] [--spot-seed N] [--path P] [--threads N] [--verbose] RECEIPT...
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
@@ -42,7 +42,8 @@ using DotProof.Receipts.Conformance;
 // record and verify run the model from the tiles in DIR, never from a model file, under the memory budget given
 // (default: no limit), and check the manifest against the trusted key first (record trusts its own key unless
 // --trust says otherwise). --replay spot recomputes steps the verifier picks at random within --spot-macs
-// multiply-adds (default: a quarter of the whole run's).
+// multiply-adds (default: a quarter of the whole run's). --tile-cache BYTES puts a byte-bounded in-memory LRU
+// cache in front of the tile directory, shared by every receipt this invocation checks.
 string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
 try
 {
@@ -210,7 +211,7 @@ int PlanCommand()
 int VerifyManifestCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify-manifest needs --trust FILE (the signer's public key).")));
-    ITileStore? store = OptionValue("--tiles") is string dir ? new DirectoryTileStore(dir) : null;
+    ITileStore? store = OptionValue("--tiles") is not null ? OpenStore() : null;
     string[] files = [.. Positional()];
     if (files.Length == 0) throw new ArgumentException("verify-manifest needs at least one manifest file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; {(store is null ? "not reading tiles" : "reading every tile")}");
@@ -227,6 +228,7 @@ int VerifyManifestCommand()
         PrintResult(file, result);
     }
     Console.WriteLine(failed == 0 ? $"\nAll {files.Length} manifest(s) verified." : $"\n{failed} of {files.Length} manifest(s) FAILED.");
+    PrintCache(store);
     return failed == 0 ? 0 : 1;
 }
 
@@ -261,6 +263,7 @@ int RecordCommand()
     Console.WriteLine($"Read {weights.TilesRead} tiles ({weights.BytesRead} bytes, with one pass to hash the integer model); streamed layers loaded {weights.LayerLoads} times");
     if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos)));
     Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
+    PrintCache(store);
     return 0;
 }
 
@@ -312,6 +315,7 @@ int VerifyCommand()
         PrintResult(file, result);
     }
     Console.WriteLine(failed == 0 ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED.");
+    PrintCache(store);
     return failed == 0 ? 0 : 1;
 }
 
@@ -330,7 +334,20 @@ int[] SpotSteps(ModelManifest m, ReceiptHeader h, int count, ulong seed)
     SealedManifest manifest = ManifestFile.Read(File.ReadAllText(OptionValue("--manifest") ?? throw new ArgumentException($"{command} needs --manifest FILE.")));
     VerifyResult v = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions([trusted]));
     if (!v.Passed) throw new InvalidDataException($"The manifest is not trusted: {v.FirstFailure!.Name}: {v.FirstFailure.Detail}.");
-    return (manifest, new DirectoryTileStore(OptionValue("--tiles") ?? throw new ArgumentException($"{command} needs --tiles DIR.")));
+    return (manifest, OpenStore());
+}
+
+// The tile directory, with the --tile-cache LRU in front of it when given.
+ITileStore OpenStore()
+{
+    string dir = OptionValue("--tiles") ?? throw new ArgumentException($"{command} needs --tiles DIR.");
+    return OptionValue("--tile-cache") is string s ? new CachingTileStore(new DirectoryTileStore(dir), Bytes(s)) : new DirectoryTileStore(dir);
+}
+
+void PrintCache(ITileStore? store)
+{
+    if (store is CachingTileStore c)
+        Console.WriteLine($"Tile cache: {c.Hits} hits, {c.UnderlyingTilesRead} tiles ({c.UnderlyingBytesRead} bytes) read from the store, {c.CachedBytes} of {c.CapacityBytes} bytes cached");
 }
 
 void PrintPlan(ModelManifest m, RunShape run, BudgetPlan p)
