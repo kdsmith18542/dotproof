@@ -94,6 +94,13 @@ public sealed class ReceiptSigningKey
         return new(revocation, Sign(SealDomain.Revocation, RevocationFormat.Hash(revocation)));
     }
 
+    /// <summary>Seals a link between two receipts, in the link domain, asserting the next followed the previous.</summary>
+    public SealedReceiptLink Seal(ReceiptLink link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        return new(link, Sign(SealDomain.Link, ReceiptLinkFormat.Hash(link)));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -120,6 +127,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
     public static readonly SealDomain Manifest = new(ManifestFormat.SealTag, ManifestFormat.MlDsaContext);
     public static readonly SealDomain Rotation = new(RotationFormat.SealTag, RotationFormat.MlDsaContext);
     public static readonly SealDomain Revocation = new(RevocationFormat.SealTag, RevocationFormat.MlDsaContext);
+    public static readonly SealDomain Link = new(ReceiptLinkFormat.SealTag, ReceiptLinkFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>

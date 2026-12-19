@@ -254,6 +254,11 @@ jobs:
           if gate3 verify --trust keys/public-key.json --rotations rotation.json --revocations revocation.json --model-dir models rotated.receipt.json; then
             echo "::error::A revoked key's receipt verified even with its revocation."; exit 1
           fi
+          gate3 link --key keys/signing-key.json --previous story.receipt.json --next rotated.receipt.json --out link.json
+          gate3 verify --trust keys/public-key.json --rotations rotation.json --links link.json --model-dir models story.receipt.json rotated.receipt.json
+          if gate3 verify --trust keys/public-key.json --rotations rotation.json --links link.json --model-dir models rotated.receipt.json story.receipt.json; then
+            echo "::error::A receipt chain verified in reverse order."; exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: manifests-*
