@@ -29,13 +29,16 @@ using DotProof.Receipts.Conformance;
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
 //          [--seed N] [--no-stop-at-bos] [--path P] [--threads N] [--password-env VAR]
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
-//          [--rotations F1,F2,...] RECEIPT...
+//          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
-//          trust from the --trust root through sealed key rotations written by the rotate command, and
-//          --revocations F1,F2,... removes keys a revocation by that root lists)
+//          trust from the --trust root through sealed key rotations written by the rotate command,
+//          --revocations removes keys a revocation by that root lists, and --links checks the receipts, in the
+//          order given, are chained by those sealed link files)
 //   revoke --key FILE --revoke KEYID[,KEYID...] --out FILE [--password-env VAR]
 //          write a revocation, sealed by FILE's key, of the listed key ids (it takes effect for a verifier
 //          that pins that key as a root and passes the file with --revocations)
+//   link --key FILE --previous RECEIPT --next RECEIPT --out FILE [--password-env VAR]
+//          write a sealed link from the previous receipt's head to the next receipt's head
 //   rotate --old-key FILE --new-key FILE --out FILE [--password-env VAR]
 //          write a rotation from the old key to the new key, sealed by both (the password, if either key file
 //          is encrypted, is the one in VAR, for both)
@@ -55,7 +58,8 @@ try
         "verify" => VerifyCommand(),
         "rotate" => RotateCommand(),
         "revoke" => RevokeCommand(),
-        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke."),
+        "link" => LinkCommand(),
+        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke, link."),
     };
 }
 catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException)
@@ -242,6 +246,18 @@ byte[] ParseKeyId(string s) =>
     s.Length == 64 && s.All(char.IsAsciiHexDigit) ? Convert.FromHexString(s)
         : throw new ArgumentException($"--revoke value {s} is not a key id (64 hex digits).");
 
+int LinkCommand()
+{
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("link needs --key FILE.")), PasswordFromEnvironment());
+    SealedReceipt previous = ReceiptFile.Read(File.ReadAllText(OptionValue("--previous") ?? throw new ArgumentException("link needs --previous RECEIPT.")));
+    SealedReceipt next = ReceiptFile.Read(File.ReadAllText(OptionValue("--next") ?? throw new ArgumentException("link needs --next RECEIPT.")));
+    string output = OptionValue("--out") ?? throw new ArgumentException("link needs --out FILE.");
+    SealedReceiptLink link = key.Seal(new ReceiptLink(previous.Chain.HeadHash(), next.Chain.HeadHash()));
+    File.WriteAllText(output, ReceiptFile.WriteReceiptLink(link));
+    Console.WriteLine($"Wrote {output}: {Convert.ToHexStringLower(previous.Chain.HeadHash())[..16]} -> {Convert.ToHexStringLower(next.Chain.HeadHash())[..16]} sealed by {key.PublicKey.KeyIdHex[..16]}");
+    return 0;
+}
+
 int VerifyCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
@@ -276,12 +292,14 @@ int VerifyCommand()
     if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; replay {mode.ToString().ToLowerInvariant()} on {PathOption()}");
     int failed = 0;
+    var readReceipts = new List<SealedReceipt>();
     foreach (string file in files)
     {
         VerifyResult result;
         try
         {
             SealedReceipt receipt = ReceiptFile.Read(File.ReadAllText(file));
+            readReceipts.Add(receipt);
             ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256));
             int[]? spot = steps is null ? null : [.. steps.Select(i => i < 0 ? receipt.Chain.Steps.Count + i : i)];
             result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, spot, PathOption(), int.Parse(OptionValue("--threads") ?? "1")));
@@ -295,8 +313,19 @@ int VerifyCommand()
         if (args.Contains("--verbose") || !result.Passed)
             foreach (VerifyCheck c in result.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
     }
-    Console.WriteLine(failed == 0 ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED.");
-    return failed == 0 ? 0 : 1;
+    bool chainFailed = false;
+    if (OptionValue("--links") is string linkFiles)
+    {
+        var links = linkFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadReceiptLink(File.ReadAllText(f))).ToList();
+        VerifyResult chain = ReceiptLinkVerifier.Verify(readReceipts, links, trustedKeys);
+        chainFailed = !chain.Passed;
+        Console.WriteLine(chain.Passed ? "PASS receipt chain" : $"FAIL receipt chain: {chain.FirstFailure!.Name}: {chain.FirstFailure.Detail}");
+        if (args.Contains("--verbose") || chainFailed)
+            foreach (VerifyCheck c in chain.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
+    }
+    Console.WriteLine(failed == 0 && !chainFailed ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED{(chainFailed ? ", and the receipt chain FAILED" : "")}.");
+    return failed == 0 && !chainFailed ? 0 : 1;
 }
 
 (ReceiptModel Model, Tokenizer? Tokenizer)? LoadModel()

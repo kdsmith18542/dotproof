@@ -133,7 +133,7 @@ Each record's hash is SHA-256 over a fixed binary encoding that starts with a ta
 
 Signatures alone show who vouched for a run; only replay shows the run is true. Spot checks are cheap enough to pick a few random steps from each receipt.
 
-**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain by themselves, though sealed link statements can chain them (see Receipt links). Budget plans and manifests are Gate 4.
 
 The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
@@ -214,6 +214,17 @@ dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/publ
 ```
 
 A revocation list is a snapshot a verifier must be given; DotProof does not fetch, date or expire one, so a revoked key's receipts still verify for any verifier that never sees (or ignores) the list. That is the same honesty boundary as timestamps: the mechanism proves who said what, not that everyone heard it.
+
+## Receipt links
+
+Receipts can be chained without changing them: a link statement (`dotproof-receipt-link/1`) binds one receipt's head hash to the next receipt's, sealed by a signer in its own domain (`dotproof-receipt-link/1` — again, no seal crosses domains). `verify --links` checks, for the receipts in the order given, that there is one trusted-sealed link between each consecutive pair and that every link's heads are exactly those receipts' heads. The linking key need not be the receipts' signer — a pinned root, or a key resolved from it through rotations, can link receipts sealed by its successor. Old receipts link as well as new, since nothing in them changed.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- link --key keys/signing-key.json --previous first.receipt.json --next second.receipt.json --out link.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --links link.json --model-dir models first.receipt.json second.receipt.json
+```
+
+A link proves the linking signer asserted this ordering — no one without that key can forge a link or quietly re-order a chained sequence. It does not prove when the receipts were issued (that is the timestamp boundary above), and the signer could seal a competing link elsewhere; chaining makes a sequence tamper-evident, not the signer's only sequence. The tests check three-receipt chains, rotated linkers, wrong order, missing and self links, untrusted linkers, swapped heads, broken and cross-domain seals.
 
 ## Building
 

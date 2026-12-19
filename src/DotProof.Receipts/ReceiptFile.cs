@@ -284,6 +284,45 @@ public static class ReceiptFile
         return new(revocation, new ReceiptSeal(sealKey, mlDsa, ed));
     }
 
+    public static string WriteReceiptLink(SealedReceiptLink sealedLink)
+    {
+        ArgumentNullException.ThrowIfNull(sealedLink);
+        ReceiptLink l = sealedLink.Link;
+        ReceiptSeal s = sealedLink.Seal;
+        var dto = new ReceiptLinkDto(ReceiptLinkFormat.Format, Hex(l.PreviousHead), Hex(l.NextHead),
+            new SealDto(s.PublicKey.KeyIdHex, Convert.ToBase64String(s.PublicKey.MlDsa65), Convert.ToBase64String(s.PublicKey.Ed25519),
+                Convert.ToBase64String(s.MlDsa65Signature), Convert.ToBase64String(s.Ed25519Signature)),
+            ReceiptLinkFormat.HashHex(l));
+        return JsonSerializer.Serialize(dto, ReceiptJson.Default.ReceiptLinkDto);
+    }
+
+    /// <summary>
+    /// Parses a receipt-link file. Throws <see cref="InvalidDataException"/> if it is malformed or its stored
+    /// hash differs from the hash recomputed from its heads. Doesn't check the seal or that the heads are the
+    /// right receipts'; <see cref="ReceiptLinkVerifier"/> does.
+    /// </summary>
+    public static SealedReceiptLink ReadReceiptLink(string json)
+    {
+        ReceiptLinkDto dto;
+        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.ReceiptLinkDto) ?? throw new InvalidDataException("Empty receipt link."); }
+        catch (JsonException e) { throw new InvalidDataException($"Not a receipt link: {e.Message}", e); }
+        if (dto.Format != ReceiptLinkFormat.Format) throw new InvalidDataException($"Unknown receipt-link format {dto.Format ?? "(none)"}.");
+        var link = new ReceiptLink(Digest(dto.PreviousHead, "previous_head"), Digest(dto.NextHead, "next_head"));
+        if (!string.Equals(Need(dto.LinkSha256, "link_sha256"), ReceiptLinkFormat.HashHex(link), StringComparison.Ordinal))
+            throw new InvalidDataException("The stored link_sha256 differs from the link's contents.");
+        SealDto sd = Need(dto.Seal, "seal");
+        var sealKey = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        if (!string.Equals(Need(sd.KeyId, "key_id"), sealKey.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException("The seal's key_id differs from its public keys.");
+        byte[] mlDsa = Base64(sd.MlDsa65Signature, "ml_dsa_65_signature");
+        byte[] ed = Base64(sd.Ed25519Signature, "ed25519_signature");
+        if (mlDsa.Length != ReceiptSeal.MlDsa65SignatureSize)
+            throw new InvalidDataException($"The seal's ML-DSA-65 signature is {mlDsa.Length} bytes; it must be {ReceiptSeal.MlDsa65SignatureSize}.");
+        if (ed.Length != ReceiptSeal.Ed25519SignatureSize)
+            throw new InvalidDataException($"The seal's Ed25519 signature is {ed.Length} bytes; it must be {ReceiptSeal.Ed25519SignatureSize}.");
+        return new(link, new ReceiptSeal(sealKey, mlDsa, ed));
+    }
+
     private static RotationKeyDto RotationKeyDtoOf(ReceiptPublicKey key) =>
         new(key.KeyIdHex, Convert.ToBase64String(key.MlDsa65), Convert.ToBase64String(key.Ed25519));
 
@@ -430,6 +469,13 @@ internal sealed record RevocationDto(
     [property: JsonPropertyName("seal")] SealDto? Seal,
     [property: JsonPropertyName("revocation_sha256")] string? RevocationSha256);
 
+internal sealed record ReceiptLinkDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("previous_head")] string? PreviousHead,
+    [property: JsonPropertyName("next_head")] string? NextHead,
+    [property: JsonPropertyName("seal")] SealDto? Seal,
+    [property: JsonPropertyName("link_sha256")] string? LinkSha256);
+
 // Source-generated, so the trimmed WebAssembly build can read and write receipts.
 [JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ReceiptDto))]
@@ -438,4 +484,5 @@ internal sealed record RevocationDto(
 [JsonSerializable(typeof(EncryptedSigningKeyDto))]
 [JsonSerializable(typeof(RotationDto))]
 [JsonSerializable(typeof(RevocationDto))]
+[JsonSerializable(typeof(ReceiptLinkDto))]
 internal sealed partial class ReceiptJson : JsonSerializerContext;
