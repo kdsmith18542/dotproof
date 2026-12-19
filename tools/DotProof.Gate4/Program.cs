@@ -28,13 +28,14 @@ using DotProof.Receipts.Conformance;
 //   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] MODEL
 //          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key
 //   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling]
-//   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--verbose] MANIFEST...
+//   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
 //          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
-//          [--password-env VAR] [--tile-cache BYTES]
+//          [--password-env VAR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...]
 //          --password-env VAR gives the password of an encrypted signing key from environment variable VAR
 //          (keygen is the Gate 3 runner's); without it a plain signing-key file is read as before
 //   verify --trust FILE --manifest FILE --tiles DIR [--memory BYTES] [--replay full|spot|steps|none] [--at 0,5,-1] [--tile-cache BYTES]
+//          [--rotations F1,F2,...] [--revocations F1,F2,...]
 //          [--spot-macs N] [--spot-seed N] [--path P] [--threads N] [--verbose] RECEIPT...
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
@@ -43,7 +44,9 @@ using DotProof.Receipts.Conformance;
 // (default: no limit), and check the manifest against the trusted key first (record trusts its own key unless
 // --trust says otherwise). --replay spot recomputes steps the verifier picks at random within --spot-macs
 // multiply-adds (default: a quarter of the whole run's). --tile-cache BYTES puts a byte-bounded in-memory LRU
-// cache in front of the tile directory, shared by every receipt this invocation checks.
+// cache in front of the tile directory, shared by every receipt this invocation checks. --rotations and
+// --revocations resolve the --trust root (record's own key when --trust is absent) through the Gate 3 runner's
+// rotation and revocation files, for the manifest check and, in verify, for the receipt check too.
 string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
 try
 {
@@ -211,6 +214,7 @@ int PlanCommand()
 int VerifyManifestCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify-manifest needs --trust FILE (the signer's public key).")));
+    IReadOnlyList<ReceiptPublicKey> trustedKeys = ResolveTrust(trusted);
     ITileStore? store = OptionValue("--tiles") is not null ? OpenStore() : null;
     string[] files = [.. Positional()];
     if (files.Length == 0) throw new ArgumentException("verify-manifest needs at least one manifest file.");
@@ -219,7 +223,7 @@ int VerifyManifestCommand()
     foreach (string file in files)
     {
         VerifyResult result;
-        try { result = ManifestVerifier.Verify(ManifestFile.Read(File.ReadAllText(file)), new ManifestVerifyOptions([trusted], store)); }
+        try { result = ManifestVerifier.Verify(ManifestFile.Read(File.ReadAllText(file)), new ManifestVerifyOptions(trustedKeys, store)); }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException)
         {
             result = new VerifyResult([new VerifyCheck("read", false, e.Message)]);
@@ -237,7 +241,7 @@ int RecordCommand()
     var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
     string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
     ReceiptPublicKey trusted = OptionValue("--trust") is string trust ? ReceiptFile.ReadPublicKey(File.ReadAllText(trust)) : key.PublicKey;
-    (SealedManifest manifest, ITileStore store) = TrustedManifest(trusted);
+    (SealedManifest manifest, ITileStore store) = TrustedManifest(ResolveTrust(trusted));
     ModelManifest m = manifest.Manifest;
     Tokenizer? tokenizer = null;
     int[] prompt;
@@ -274,7 +278,8 @@ int VerifyCommand()
     if (replay is not ("full" or "spot" or "steps" or "none")) throw new ArgumentException($"--replay is full, spot, steps or none, not {replay}.");
     int[]? at = OptionValue("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
     if (replay == "steps" && at is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
-    (SealedManifest manifest, ITileStore store) = TrustedManifest(trusted);
+    IReadOnlyList<ReceiptPublicKey> trustedKeys = ResolveTrust(trusted);
+    (SealedManifest manifest, ITileStore store) = TrustedManifest(trustedKeys);
     ModelManifest m = manifest.Manifest;
     long memory = OptionValue("--memory") is string mem ? Bytes(mem) : long.MaxValue;
     ulong spotSeed = OptionValue("--spot-seed") is string ss ? ulong.Parse(ss) : BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
@@ -305,7 +310,7 @@ int VerifyCommand()
                 "steps" => (ReplayMode.Steps, at!.Select(i => i < 0 ? count + i : i).ToArray()),
                 _ => (ReplayMode.Steps, SpotSteps(m, h, count, spotSeed)),
             };
-            result = Verifier.Verify(receipt, new VerifyOptions([trusted], model, mode, steps, PathOption(), int.Parse(OptionValue("--threads") ?? "1"), plan.PrefillChunk));
+            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, steps, PathOption(), int.Parse(OptionValue("--threads") ?? "1"), plan.PrefillChunk));
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or TileException)
         {
@@ -328,11 +333,28 @@ int[] SpotSteps(ModelManifest m, ReceiptHeader h, int count, ulong seed)
     return steps;
 }
 
-// Reads --manifest and checks it against the trusted key; the tiles in --tiles are checked as they are read.
-(SealedManifest, ITileStore) TrustedManifest(ReceiptPublicKey trusted)
+// Resolves the pinned root through --rotations/--revocations, exactly as the Gate 3 runner's verify does.
+IReadOnlyList<ReceiptPublicKey> ResolveTrust(ReceiptPublicKey root)
+{
+    var rotations = OptionValue("--rotations") is string rotationFiles
+        ? rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList()
+        : new List<SealedRotation>();
+    var revocations = OptionValue("--revocations") is string revocationFiles
+        ? revocationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList()
+        : new List<SealedRevocation>();
+    if (rotations.Count == 0 && revocations.Count == 0) return [root];
+    var trusted = KeyRotationVerifier.Resolve(rotations, [root], revocations);
+    Console.WriteLine($"Trust chain from {root.KeyIdHex[..16]}: {rotations.Count} rotation(s), {revocations.Count} revocation(s) -> {trusted.Count} trusted key(s).");
+    return trusted;
+}
+
+// Reads --manifest and checks it against the trusted keys; the tiles in --tiles are checked as they are read.
+(SealedManifest, ITileStore) TrustedManifest(IReadOnlyList<ReceiptPublicKey> trusted)
 {
     SealedManifest manifest = ManifestFile.Read(File.ReadAllText(OptionValue("--manifest") ?? throw new ArgumentException($"{command} needs --manifest FILE.")));
-    VerifyResult v = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions([trusted]));
+    VerifyResult v = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions(trusted));
     if (!v.Passed) throw new InvalidDataException($"The manifest is not trusted: {v.FirstFailure!.Name}: {v.FirstFailure.Detail}.");
     return (manifest, OpenStore());
 }

@@ -162,7 +162,7 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 These are my design choices; the roadmap names only the gate. Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer.
 
-**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass. The Gate 4 runner does not yet resolve `--rotations` or `--revocations` the way Gate 3's verify does.
+**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass.
 
 The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and another runner verifies them all against tiles it builds itself.
 
@@ -174,6 +174,7 @@ dotnet run -c Release --project tools/DotProof.Gate4 -- verify-manifest --trust 
 dotnet run -c Release --project tools/DotProof.Gate4 -- record --key keys/signing-key.json --manifest story.manifest.json --tiles tiles --tokenizer models/tok512.bin --prompt "Once upon a time" --steps 48 --memory 200k --out story.receipt.json
 dotnet run -c Release --project tools/DotProof.Gate4 -- verify --trust keys/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --replay spot story.receipt.json
 dotnet run -c Release --project tools/DotProof.Gate4 -- verify --trust keys/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --tile-cache 1m story.receipt.json   # tiles served from an in-memory cache
+dotnet run -c Release --project tools/DotProof.Gate4 -- verify-manifest --trust keys/public-key.json --rotations rotation.json --revocations revocation.json --tiles tiles story.manifest.json   # trust resolved from the pinned root through rotations, minus revocations
 ```
 
 Keys come from the Gate 3 runner's `keygen`. `tools/DotProof.Gate4.Wasm` builds the same runner for WebAssembly; its `run.mjs` takes `-outdir` to copy the manifests out.

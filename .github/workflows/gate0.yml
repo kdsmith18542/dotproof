@@ -304,6 +304,19 @@ jobs:
           if gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles story4.receipt.json; then
             echo "::error::A receipt verified against a damaged tile."; exit 1
           fi
+          # Rotation resolution: a manifest sealed by a rotated-to key verifies from the root only through its rotation.
+          gate3 keygen --out nkeys4
+          gate3 rotate --old-key keys4/signing-key.json --new-key nkeys4/signing-key.json --out rotation4.json
+          gate4 tiles --synthetic --tile-bytes 1024 --key nkeys4/signing-key.json --manifest rotated.manifest.json --out tiles-rotated
+          gate4 verify-manifest --trust keys4/public-key.json --rotations rotation4.json --tiles tiles-rotated rotated.manifest.json
+          if gate4 verify-manifest --trust keys4/public-key.json --tiles tiles-rotated rotated.manifest.json; then
+            echo "::error::A rotated key's manifest verified from the root alone, without the rotation."; exit 1
+          fi
+          new_id=$(grep -o '"key_id": "[^"]*"' nkeys4/public-key.json | cut -d'"' -f4)
+          gate3 revoke --key keys4/signing-key.json --revoke "$new_id" --out revocation4.json
+          if gate4 verify-manifest --trust keys4/public-key.json --rotations rotation4.json --revocations revocation4.json --tiles tiles-rotated rotated.manifest.json; then
+            echo "::error::A revoked key's manifest verified even with its revocation."; exit 1
+          fi
 
   coverage:
     name: every path ran
