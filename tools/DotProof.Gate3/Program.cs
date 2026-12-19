@@ -22,9 +22,12 @@ using DotProof.Receipts.Conformance;
 //   --receipts-out DIR   write this run's receipts and its public key to DIR, to verify on another machine
 //
 // Commands:
-//   keygen --out DIR                     write a new signing-key.json and public-key.json to DIR
+//   keygen --out DIR [--password-env VAR]
+//          write a new signing-key.json and public-key.json to DIR; with --password-env VAR the signing key is
+//          encrypted under the password in environment variable VAR (never taken as an argument, which shell
+//          history and process lists would keep)
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
-//          [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
+//          [--seed N] [--no-stop-at-bos] [--path P] [--threads N] [--password-env VAR]
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step)
 //
@@ -167,19 +170,22 @@ int KeyGen()
     Directory.CreateDirectory(dir);
     string secret = Path.Combine(dir, "signing-key.json"), pub = Path.Combine(dir, "public-key.json");
     if (File.Exists(secret) || File.Exists(pub)) throw new IOException($"{dir} already has a key; not overwriting it.");
+    string? password = PasswordFromEnvironment();
     var key = ReceiptSigningKey.Generate();
     var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
     if (!OperatingSystem.IsWindows() && !OperatingSystem.IsBrowser()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    using (var w = new StreamWriter(secret, options)) w.Write(ReceiptFile.WriteSigningKey(key));
+    using (var w = new StreamWriter(secret, options)) w.Write(password is null ? ReceiptFile.WriteSigningKey(key) : ReceiptFile.WriteSigningKey(key, password));
     File.WriteAllText(pub, ReceiptFile.WritePublicKey(key.PublicKey));
     Console.WriteLine($"Key id {key.PublicKey.KeyIdHex}");
-    Console.WriteLine($"Wrote {secret} (keep it secret; it is not encrypted) and {pub} (give it to verifiers).");
+    Console.WriteLine(password is null
+        ? $"Wrote {secret} (keep it secret; it is not encrypted) and {pub} (give it to verifiers)."
+        : $"Wrote {secret} (encrypted under the password from the environment; keep both secret) and {pub} (give it to verifiers).");
     return 0;
 }
 
 int RecordCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")));
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
     string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
     (ReceiptModel model, Tokenizer? tokenizer) = LoadModel() ?? throw new ArgumentException("record needs --model-dir, --model and --tokenizer, or --synthetic.");
     int[] prompt = OptionValue("--tokens") is string t
@@ -272,6 +278,14 @@ IEnumerable<string> Positional()
         if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
         yield return args[i];
     }
+}
+
+// The password for an encrypted signing key, from the environment variable --password-env names.
+string? PasswordFromEnvironment()
+{
+    if (OptionValue("--password-env") is not string name) return null;
+    return Environment.GetEnvironmentVariable(name) is { Length: > 0 } password ? password
+        : throw new ArgumentException($"--password-env {name} names an environment variable that is not set or is empty.");
 }
 
 string? OptionValue(string name)

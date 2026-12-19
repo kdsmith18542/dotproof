@@ -97,6 +97,72 @@ public class Gate3Tests
     }
 
     [Fact]
+    public void Encrypted_signing_keys_round_trip_hide_the_seeds_and_need_the_password()
+    {
+        const string password = "correct horse battery staple";
+        string secret = ReceiptFile.WriteSigningKey(FixedKey, password);
+        Assert.Contains(ReceiptFile.EncryptedSigningKeyFormat, secret);
+        // Neither seed appears in the file, in hex or in base64.
+        Assert.DoesNotContain(Convert.ToHexStringLower(FixedKey.MlDsa65Seed()), secret);
+        Assert.DoesNotContain(Convert.ToHexStringLower(FixedKey.Ed25519Seed()), secret);
+        Assert.DoesNotContain(Convert.ToBase64String(FixedKey.MlDsa65Seed()), secret);
+        Assert.DoesNotContain(Convert.ToBase64String(FixedKey.Ed25519Seed()), secret);
+
+        ReceiptSigningKey read = ReceiptFile.ReadSigningKey(secret, password);
+        Assert.True(read.PublicKey.SameKey(FixedKey.PublicKey));
+        Assert.Equal(FixedKey.MlDsa65Seed(), read.MlDsa65Seed());
+        Assert.Equal(FixedKey.Ed25519Seed(), read.Ed25519Seed());
+        // A fresh encryption of the same key differs (random salt and nonce).
+        Assert.NotEqual(secret, ReceiptFile.WriteSigningKey(FixedKey, password));
+
+        // The plain format still reads, with or without a password (so --password-env is safe to always pass).
+        string plain = ReceiptFile.WriteSigningKey(FixedKey);
+        Assert.True(ReceiptFile.ReadSigningKey(plain).PublicKey.SameKey(FixedKey.PublicKey));
+        Assert.True(ReceiptFile.ReadSigningKey(plain, password).PublicKey.SameKey(FixedKey.PublicKey));
+
+        // An encrypted file needs the right password.
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret, ""));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret, "Tr0ub4dor&3"));
+    }
+
+    [Fact]
+    public void Encrypted_signing_keys_match_an_independent_vector_and_reject_tampering()
+    {
+        // PBKDF2-HMAC-SHA256 (1000 iterations) + AES-256-GCM over the fixed seeds, with the format and key id as
+        // associated data, computed with Node's OpenSSL for salt 0..31 and nonce 0..11: an independent implementation.
+        const string password = "correct horse battery staple";
+        byte[] salt = [.. Enumerable.Range(0, 32).Select(i => (byte)i)];
+        byte[] nonce = [.. Enumerable.Range(0, 12).Select(i => (byte)i)];
+        string secret = ReceiptFile.WriteSigningKey(FixedKey, password, salt, nonce, 1000);
+        using JsonDocument doc = JsonDocument.Parse(secret);
+        JsonElement root = doc.RootElement;
+        Assert.Equal(ReceiptFile.EncryptedSigningKeyFormat, root.GetProperty("format").GetString());
+        Assert.Equal("PBKDF2-HMAC-SHA256", root.GetProperty("kdf").GetString());
+        Assert.Equal(1000, root.GetProperty("iterations").GetInt32());
+        Assert.Equal("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", root.GetProperty("salt").GetString());
+        Assert.Equal("AAECAwQFBgcICQoL", root.GetProperty("nonce").GetString());
+        Assert.Equal("AUMTH8nQ6zlE153K/HUxbJ0a1VtAqVoRDtwtwWNV2YNolm6xjKFOhizE0hP3ucUOoOnyL7fM5O6Zvcvk96ZSkQ==", root.GetProperty("ciphertext").GetString());
+        Assert.Equal("Mc6l9JTaKZ5PsP2zAo41YA==", root.GetProperty("tag").GetString());
+        Assert.True(ReceiptFile.ReadSigningKey(secret, password).PublicKey.SameKey(FixedKey.PublicKey));
+
+        // Changing the ciphertext, salt or nonce breaks the GCM tag; changing the key id breaks the associated
+        // data; an absurd iteration count is refused before any derivation.
+        string Flip(string property)
+        {
+            string value = root.GetProperty(property).GetString()!;
+            return secret.Replace(value, (value[0] == 'A' ? "B" : "A") + value[1..]);
+        }
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(Flip("ciphertext"), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(Flip("salt"), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(Flip("nonce"), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(Flip("tag"), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret.Replace(FixedKey.PublicKey.KeyIdHex, ReceiptSigningKey.Generate().PublicKey.KeyIdHex), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret.Replace("\"iterations\": 1000", "\"iterations\": 999999999"), password));
+        Assert.Throws<InvalidDataException>(() => ReceiptFile.ReadSigningKey(secret.Replace("PBKDF2-HMAC-SHA256", "PBKDF2-HMAC-SHA512"), password));
+    }
+
+    [Fact]
     public void Every_record_hash_depends_on_the_one_before()
     {
         ReceiptChain chain = Gate3Check.SyntheticGreedy(IsaPath.Scalar);

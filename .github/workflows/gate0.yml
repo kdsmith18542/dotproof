@@ -225,6 +225,19 @@ jobs:
           if gate3 verify --trust keys/public-key.json --model-dir models bad.receipt.json; then
             echo "::error::A changed receipt verified."; exit 1
           fi
+      - name: Encrypted signing key end to end
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          export DOTPROOF_SIGNING_KEY_PASSWORD='correct horse battery staple'
+          gate3 keygen --out ekeys --password-env DOTPROOF_SIGNING_KEY_PASSWORD
+          grep -q '"format": "dotproof-signing-key-encrypted/1"' ekeys/signing-key.json
+          gate3 record --key ekeys/signing-key.json --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --steps 64 \
+            --temperature-q16 65536 --seed 7 --out encrypted.receipt.json
+          gate3 verify --trust ekeys/public-key.json --model-dir models encrypted.receipt.json
+          export DOTPROOF_SIGNING_KEY_PASSWORD='wrong password'
+          if gate3 record --key ekeys/signing-key.json --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --steps 64 --out bad-encrypted.receipt.json; then
+            echo "::error::A wrong password decrypted the signing key."; exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: manifests-*

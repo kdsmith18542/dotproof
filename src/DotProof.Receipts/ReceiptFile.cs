@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -13,6 +15,15 @@ public static class ReceiptFile
 {
     public const string PublicKeyFormat = "dotproof-public-key/1";
     public const string SigningKeyFormat = "dotproof-signing-key/1";
+    public const string EncryptedSigningKeyFormat = "dotproof-signing-key-encrypted/1";
+
+    private const string SigningKeyKdf = "PBKDF2-HMAC-SHA256";
+    private const int SigningKeySaltSize = 32;
+    private const int SigningKeyNonceSize = 12;
+    private const int SigningKeyTagSize = 16;
+    private const int SigningKeyDerivedKeySize = 32;
+    private const int SigningKeyDefaultIterations = 600_000;
+    private const int SigningKeyMaxIterations = 5_000_000;
 
     public static string Write(SealedReceipt receipt)
     {
@@ -88,14 +99,116 @@ public static class ReceiptFile
         new SigningKeyDto(SigningKeyFormat, key.PublicKey.KeyIdHex, Hex(key.MlDsa65Seed()), Hex(key.Ed25519Seed())),
         ReceiptJson.Default.SigningKeyDto);
 
-    public static ReceiptSigningKey ReadSigningKey(string json)
+    /// <summary>
+    /// Writes a signing key encrypted under a password: PBKDF2-HMAC-SHA256 with a fresh random salt derives an
+    /// AES-256 key, and AES-GCM encrypts the two seeds. The format, key id and every encryption parameter are in
+    /// the file (none of them is secret); the key id is also the GCM associated data, so editing it fails too.
+    /// </summary>
+    public static string WriteSigningKey(ReceiptSigningKey key, string password) => WriteSigningKey(key, password,
+        RandomNumberGenerator.GetBytes(SigningKeySaltSize), RandomNumberGenerator.GetBytes(SigningKeyNonceSize), SigningKeyDefaultIterations);
+
+    internal static string WriteSigningKey(ReceiptSigningKey key, string password, byte[] salt, byte[] nonce, int iterations)
     {
+        ArgumentException.ThrowIfNullOrEmpty(password);
+        ArgumentOutOfRangeException.ThrowIfLessThan(iterations, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(iterations, SigningKeyMaxIterations);
+        if (salt.Length < 16) throw new ArgumentException("The salt is too short.", nameof(salt));
+        if (nonce.Length != SigningKeyNonceSize) throw new ArgumentException($"The nonce is {SigningKeyNonceSize} bytes.", nameof(nonce));
+        byte[] plaintext = [.. key.MlDsa65Seed(), .. key.Ed25519Seed()];
+        byte[] derivedKey = Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, SigningKeyDerivedKeySize);
+        byte[] ciphertext = new byte[plaintext.Length];
+        byte[] tag = new byte[SigningKeyTagSize];
+        try
+        {
+            using var aes = new AesGcm(derivedKey, SigningKeyTagSize);
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, SigningKeyAad(key.PublicKey.KeyIdHex));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(derivedKey);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+        return JsonSerializer.Serialize(new EncryptedSigningKeyDto(EncryptedSigningKeyFormat, key.PublicKey.KeyIdHex, SigningKeyKdf, iterations,
+            Convert.ToBase64String(salt), Convert.ToBase64String(nonce), Convert.ToBase64String(ciphertext), Convert.ToBase64String(tag)),
+            ReceiptJson.Default.EncryptedSigningKeyDto);
+    }
+
+    /// <summary>
+    /// Reads either signing-key format. An encrypted key needs its password; a plain key ignores one, so callers
+    /// that take a password optionally (the runners' <c>--password-env</c>) need not know which format a file is.
+    /// </summary>
+    public static ReceiptSigningKey ReadSigningKey(string json, string? password = null)
+    {
+        if (SigningKeyFormatOf(json) == EncryptedSigningKeyFormat) return ReadEncryptedSigningKey(json, password);
         SigningKeyDto dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.SigningKeyDto) ?? throw new InvalidDataException("Empty key file.");
         if (dto.Format != SigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
         var key = new ReceiptSigningKey(Digest(dto.MlDsa65Seed, "ml_dsa_65_seed"), Digest(dto.Ed25519Seed, "ed25519_seed"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.PublicKey.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The key file's key_id differs from its keys.");
         return key;
+    }
+
+    private static ReceiptSigningKey ReadEncryptedSigningKey(string json, string? password)
+    {
+        if (string.IsNullOrEmpty(password))
+            throw new InvalidDataException($"This signing key is encrypted ({EncryptedSigningKeyFormat}); supply its password (the runners take --password-env VAR).");
+        EncryptedSigningKeyDto dto;
+        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.EncryptedSigningKeyDto) ?? throw new InvalidDataException("Empty key file."); }
+        catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
+        if (dto.Format != EncryptedSigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
+        if (dto.Kdf != SigningKeyKdf) throw new InvalidDataException($"Unknown signing-key encryption {dto.Kdf ?? "(none)"}; expected {SigningKeyKdf}.");
+        if (dto.Iterations is < 1 or > SigningKeyMaxIterations)
+            throw new InvalidDataException($"The signing key's iteration count {dto.Iterations} is out of range.");
+        string keyId = Need(dto.KeyId, "key_id");
+        byte[] salt = Base64(dto.Salt, "salt");
+        byte[] nonce = Base64(dto.Nonce, "nonce");
+        byte[] ciphertext = Base64(dto.Ciphertext, "ciphertext");
+        byte[] tag = Base64(dto.Tag, "tag");
+        if (salt.Length < 16) throw new InvalidDataException("The signing key's salt is too short.");
+        if (nonce.Length != SigningKeyNonceSize) throw new InvalidDataException($"The signing key's nonce is {nonce.Length} bytes; it must be {SigningKeyNonceSize}.");
+        if (ciphertext.Length != 64) throw new InvalidDataException($"The encrypted seeds are {ciphertext.Length} bytes; they must be 64.");
+        if (tag.Length != SigningKeyTagSize) throw new InvalidDataException($"The signing key's tag is {tag.Length} bytes; it must be {SigningKeyTagSize}.");
+
+        byte[] derivedKey = Rfc2898DeriveBytes.Pbkdf2(password, salt, dto.Iterations, HashAlgorithmName.SHA256, SigningKeyDerivedKeySize);
+        byte[] plaintext = new byte[64];
+        try
+        {
+            using var aes = new AesGcm(derivedKey, SigningKeyTagSize);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext, SigningKeyAad(keyId));
+        }
+        catch (CryptographicException)
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw new InvalidDataException("This signing key can't be decrypted: the password is wrong or the file has been changed.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(derivedKey);
+        }
+        try
+        {
+            var key = new ReceiptSigningKey(plaintext[..32], plaintext[32..]);
+            if (!string.Equals(keyId, key.PublicKey.KeyIdHex, StringComparison.Ordinal))
+                throw new InvalidDataException("The decrypted keys' key_id differs from the file's.");
+            return key;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static byte[] SigningKeyAad(string keyIdHex) => Encoding.UTF8.GetBytes($"{EncryptedSigningKeyFormat}|{keyIdHex}");
+
+    private static string SigningKeyFormatOf(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("format", out JsonElement format) && format.ValueKind == JsonValueKind.String
+                ? format.GetString() ?? "" : "";
+        }
+        catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
     }
 
     public static string ReasonName(StopReason r) => r switch
@@ -185,9 +298,20 @@ internal sealed record SigningKeyDto(
     [property: JsonPropertyName("ml_dsa_65_seed")] string? MlDsa65Seed,
     [property: JsonPropertyName("ed25519_seed")] string? Ed25519Seed);
 
+internal sealed record EncryptedSigningKeyDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("key_id")] string? KeyId,
+    [property: JsonPropertyName("kdf")] string? Kdf,
+    [property: JsonPropertyName("iterations")] int Iterations,
+    [property: JsonPropertyName("salt")] string? Salt,
+    [property: JsonPropertyName("nonce")] string? Nonce,
+    [property: JsonPropertyName("ciphertext")] string? Ciphertext,
+    [property: JsonPropertyName("tag")] string? Tag);
+
 // Source-generated, so the trimmed WebAssembly build can read and write receipts.
 [JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ReceiptDto))]
 [JsonSerializable(typeof(PublicKeyDto))]
 [JsonSerializable(typeof(SigningKeyDto))]
+[JsonSerializable(typeof(EncryptedSigningKeyDto))]
 internal sealed partial class ReceiptJson : JsonSerializerContext;
