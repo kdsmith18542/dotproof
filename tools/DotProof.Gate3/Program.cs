@@ -28,12 +28,18 @@ using DotProof.Receipts.Conformance;
 //          history and process lists would keep)
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
 //          [--seed N] [--no-stop-at-bos] [--path P] [--threads N] [--password-env VAR]
-//   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose] RECEIPT...
-//          (--replay steps recomputes only the steps listed in --at; -1 is the last step)
+//   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
+//          [--rotations F1,F2,...] RECEIPT...
+//          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
+//          trust from the --trust root through sealed key rotations written by the rotate command)
+//   rotate --old-key FILE --new-key FILE --out FILE [--password-env VAR]
+//          write a rotation from the old key to the new key, sealed by both (the password, if either key file
+//          is encrypted, is the one in VAR, for both)
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
 // or --synthetic (the built-in synthetic model). verify also knows the synthetic model, and with --replay none
-// it needs no model. verify trusts only the key in --trust, never the key inside a receipt.
+// it needs no model. verify trusts only the key in --trust (and keys a valid rotation chain leads to from it),
+// never the key inside a receipt.
 string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
 try
 {
@@ -43,7 +49,8 @@ try
         "keygen" => KeyGen(),
         "record" => RecordCommand(),
         "verify" => VerifyCommand(),
-        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify."),
+        "rotate" => RotateCommand(),
+        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate."),
     };
 }
 catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException)
@@ -200,6 +207,18 @@ int RecordCommand()
     return 0;
 }
 
+int RotateCommand()
+{
+    string? password = PasswordFromEnvironment();
+    var oldKey = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--old-key") ?? throw new ArgumentException("rotate needs --old-key FILE.")), password);
+    var newKey = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--new-key") ?? throw new ArgumentException("rotate needs --new-key FILE.")), password);
+    string output = OptionValue("--out") ?? throw new ArgumentException("rotate needs --out FILE.");
+    SealedRotation rotation = oldKey.SealRotation(newKey);
+    File.WriteAllText(output, ReceiptFile.WriteRotation(rotation));
+    Console.WriteLine($"Wrote {output}: {oldKey.PublicKey.KeyIdHex[..16]} -> {newKey.PublicKey.KeyIdHex[..16]} (sealed by both keys)");
+    return 0;
+}
+
 int VerifyCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
@@ -215,6 +234,15 @@ int VerifyCommand()
     var models = new List<ReceiptModel> { Gate3Check.Synthetic };
     if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
 
+    IReadOnlyList<ReceiptPublicKey> trustedKeys = [trusted];
+    if (OptionValue("--rotations") is string rotationFiles)
+    {
+        var rotations = rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList();
+        trustedKeys = KeyRotationVerifier.Resolve(rotations, trustedKeys);
+        Console.WriteLine($"Rotations from {trusted.KeyIdHex[..16]} resolve to {trustedKeys.Count} trusted key(s).");
+    }
+
     string[] files = [.. Positional()];
     if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; replay {mode.ToString().ToLowerInvariant()} on {PathOption()}");
@@ -227,7 +255,7 @@ int VerifyCommand()
             SealedReceipt receipt = ReceiptFile.Read(File.ReadAllText(file));
             ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256));
             int[]? spot = steps is null ? null : [.. steps.Select(i => i < 0 ? receipt.Chain.Steps.Count + i : i)];
-            result = Verifier.Verify(receipt, new VerifyOptions([trusted], model, mode, spot, PathOption(), int.Parse(OptionValue("--threads") ?? "1")));
+            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, spot, PathOption(), int.Parse(OptionValue("--threads") ?? "1")));
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException)
         {

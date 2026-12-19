@@ -211,6 +211,59 @@ public static class ReceiptFile
         catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
     }
 
+    public static string WriteRotation(SealedRotation sealedRotation)
+    {
+        ArgumentNullException.ThrowIfNull(sealedRotation);
+        KeyRotation r = sealedRotation.Rotation;
+        var dto = new RotationDto(RotationFormat.Format, RotationKeyDtoOf(r.OldKey), RotationKeyDtoOf(r.NewKey),
+            RotationSealDtoOf(sealedRotation.OldSeal), RotationSealDtoOf(sealedRotation.NewSeal), RotationFormat.HashHex(r));
+        return JsonSerializer.Serialize(dto, ReceiptJson.Default.RotationDto);
+    }
+
+    /// <summary>
+    /// Parses a rotation file. Throws <see cref="InvalidDataException"/> if it is malformed or its stored hash
+    /// differs from the hash recomputed from the keys. Doesn't check the seals; <see cref="SealedRotation"/> and
+    /// <see cref="KeyRotationVerifier"/> do.
+    /// </summary>
+    public static SealedRotation ReadRotation(string json)
+    {
+        RotationDto dto;
+        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.RotationDto) ?? throw new InvalidDataException("Empty rotation."); }
+        catch (JsonException e) { throw new InvalidDataException($"Not a key rotation: {e.Message}", e); }
+        if (dto.Format != RotationFormat.Format) throw new InvalidDataException($"Unknown rotation format {dto.Format ?? "(none)"}.");
+        var rotation = new KeyRotation(RotationKey(Need(dto.OldKey, "old_key"), "old_key"), RotationKey(Need(dto.NewKey, "new_key"), "new_key"));
+        if (!string.Equals(Need(dto.RotationSha256, "rotation_sha256"), RotationFormat.HashHex(rotation), StringComparison.Ordinal))
+            throw new InvalidDataException("The stored rotation_sha256 differs from the rotation's contents.");
+        return new(rotation,
+            RotationSeal(Need(dto.OldSeal, "old_seal"), rotation.OldKey, "old_seal"),
+            RotationSeal(Need(dto.NewSeal, "new_seal"), rotation.NewKey, "new_seal"));
+    }
+
+    private static RotationKeyDto RotationKeyDtoOf(ReceiptPublicKey key) =>
+        new(key.KeyIdHex, Convert.ToBase64String(key.MlDsa65), Convert.ToBase64String(key.Ed25519));
+
+    private static RotationSealDto RotationSealDtoOf(ReceiptSeal seal) =>
+        new(Convert.ToBase64String(seal.MlDsa65Signature), Convert.ToBase64String(seal.Ed25519Signature));
+
+    private static ReceiptPublicKey RotationKey(RotationKeyDto dto, string name)
+    {
+        var key = new ReceiptPublicKey(Base64(dto.MlDsa65, "ml_dsa_65_public_key"), Base64(dto.Ed25519, "ed25519_public_key"));
+        if (!string.Equals(Need(dto.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException($"The {name}'s key_id differs from its public keys.");
+        return key;
+    }
+
+    private static ReceiptSeal RotationSeal(RotationSealDto dto, ReceiptPublicKey key, string name)
+    {
+        byte[] mlDsa = Base64(dto.MlDsa65Signature, "ml_dsa_65_signature");
+        byte[] ed = Base64(dto.Ed25519Signature, "ed25519_signature");
+        if (mlDsa.Length != ReceiptSeal.MlDsa65SignatureSize)
+            throw new InvalidDataException($"The {name}'s ML-DSA-65 signature is {mlDsa.Length} bytes; it must be {ReceiptSeal.MlDsa65SignatureSize}.");
+        if (ed.Length != ReceiptSeal.Ed25519SignatureSize)
+            throw new InvalidDataException($"The {name}'s Ed25519 signature is {ed.Length} bytes; it must be {ReceiptSeal.Ed25519SignatureSize}.");
+        return new(key, mlDsa, ed);
+    }
+
     public static string ReasonName(StopReason r) => r switch
     {
         StopReason.Bos => "bos",
@@ -308,10 +361,28 @@ internal sealed record EncryptedSigningKeyDto(
     [property: JsonPropertyName("ciphertext")] string? Ciphertext,
     [property: JsonPropertyName("tag")] string? Tag);
 
+internal sealed record RotationDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("old_key")] RotationKeyDto? OldKey,
+    [property: JsonPropertyName("new_key")] RotationKeyDto? NewKey,
+    [property: JsonPropertyName("old_seal")] RotationSealDto? OldSeal,
+    [property: JsonPropertyName("new_seal")] RotationSealDto? NewSeal,
+    [property: JsonPropertyName("rotation_sha256")] string? RotationSha256);
+
+internal sealed record RotationKeyDto(
+    [property: JsonPropertyName("key_id")] string? KeyId,
+    [property: JsonPropertyName("ml_dsa_65")] string? MlDsa65,
+    [property: JsonPropertyName("ed25519")] string? Ed25519);
+
+internal sealed record RotationSealDto(
+    [property: JsonPropertyName("ml_dsa_65_signature")] string? MlDsa65Signature,
+    [property: JsonPropertyName("ed25519_signature")] string? Ed25519Signature);
+
 // Source-generated, so the trimmed WebAssembly build can read and write receipts.
 [JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ReceiptDto))]
 [JsonSerializable(typeof(PublicKeyDto))]
 [JsonSerializable(typeof(SigningKeyDto))]
 [JsonSerializable(typeof(EncryptedSigningKeyDto))]
+[JsonSerializable(typeof(RotationDto))]
 internal sealed partial class ReceiptJson : JsonSerializerContext;

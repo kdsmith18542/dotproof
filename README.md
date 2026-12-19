@@ -133,7 +133,7 @@ Each record's hash is SHA-256 over a fixed binary encoding that starts with a ta
 
 Signatures alone show who vouched for a run; only replay shows the run is true. Spot checks are cheap enough to pick a few random steps from each receipt.
 
-**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp, key rotation or revocation. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp or revocation, and key rotation (below) adds trust without removing the old key. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
 
 The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
@@ -162,7 +162,7 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 These are my design choices; the roadmap names only the gate. Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer.
 
-**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass. There is no key rotation or revocation, as in Gate 3.
+**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass. There is no revocation, as in Gate 3, and the Gate 4 runner does not yet resolve `--rotations` the way Gate 3's verify does.
 
 The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and another runner verifies them all against tiles it builds itself.
 
@@ -192,6 +192,18 @@ dotnet run -c Release --project tools/DotProof.Gate4 -- tiles --model-dir models
 ```
 
 Encryption protects a key file at rest only. The password's strength bounds it (PBKDF2 slows guessing, but a weak password can still be brute-forced offline from the file), and it is not key rotation or revocation: a password known to anyone who can read the running process's environment does not protect the key while it is in use.
+
+## Key rotation
+
+A signer can hand trust to a new key with a signed rotation statement (`dotproof-key-rotation/1`): the old key seals the new key's public keys and key id, and the new key co-seals the same statement, proving its holder cooperates. Both seals are ML-DSA-65 + Ed25519 in their own domain (`dotproof-rotation/1`), so no seal can be passed off as a receipt or manifest seal. A verifier pins a root key with `--trust` and passes rotation files with `--rotations`; trust resolves from the root through any chain of valid rotations, in any order, to a fixpoint — a receipt sealed by a rotated-to key then verifies exactly like one sealed by the root. A tampered rotation, one signed by an unpinned key, or one co-signed by the wrong key extends no trust. The tests check chains of three keys, receipts and manifests sealed by rotated keys, and every one of those tamperings.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out newkeys
+dotnet run -c Release --project tools/DotProof.Gate3 -- rotate --old-key keys/signing-key.json --new-key newkeys/signing-key.json --out rotation.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --rotations rotation.json --model-dir models story.receipt.json
+```
+
+Rotation is not revocation. Resolution only ever adds keys, so the old key stays trusted for as long as a verifier pins it as a root; to stop trusting it, stop pinning it (and there is no signed revocation list yet for telling a verifier that a compromised key must be dropped). A compromised old key can also rotate trust to an attacker's key in a way no verifier can distinguish from a genuine rotation — pin roots carefully, and treat a rotation from a key you no longer control as no better than that key.
 
 ## Building
 
