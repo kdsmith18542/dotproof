@@ -249,6 +249,11 @@ jobs:
           if gate3 verify --trust keys/public-key.json --model-dir models rotated.receipt.json; then
             echo "::error::A rotated key's receipt verified from the root alone, without the rotation."; exit 1
           fi
+          new_id=$(grep -o '"key_id": "[^"]*"' nkeys/public-key.json | cut -d'"' -f4)
+          gate3 revoke --key keys/signing-key.json --revoke "$new_id" --out revocation.json
+          if gate3 verify --trust keys/public-key.json --rotations rotation.json --revocations revocation.json --model-dir models rotated.receipt.json; then
+            echo "::error::A revoked key's receipt verified even with its revocation."; exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: manifests-*

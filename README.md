@@ -133,7 +133,7 @@ Each record's hash is SHA-256 over a fixed binary encoding that starts with a ta
 
 Signatures alone show who vouched for a run; only replay shows the run is true. Spot checks are cheap enough to pick a few random steps from each receipt.
 
-**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp or revocation, and key rotation (below) adds trust without removing the old key. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
 
 The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
@@ -162,7 +162,7 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 These are my design choices; the roadmap names only the gate. Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer.
 
-**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass. There is no revocation, as in Gate 3, and the Gate 4 runner does not yet resolve `--rotations` the way Gate 3's verify does.
+**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass. The Gate 4 runner does not yet resolve `--rotations` or `--revocations` the way Gate 3's verify does.
 
 The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and another runner verifies them all against tiles it builds itself.
 
@@ -203,7 +203,16 @@ dotnet run -c Release --project tools/DotProof.Gate3 -- rotate --old-key keys/si
 dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --rotations rotation.json --model-dir models story.receipt.json
 ```
 
-Rotation is not revocation. Resolution only ever adds keys, so the old key stays trusted for as long as a verifier pins it as a root; to stop trusting it, stop pinning it (and there is no signed revocation list yet for telling a verifier that a compromised key must be dropped). A compromised old key can also rotate trust to an attacker's key in a way no verifier can distinguish from a genuine rotation — pin roots carefully, and treat a rotation from a key you no longer control as no better than that key.
+## Revocation
+
+A pinned root can also revoke keys with a signed revocation list (`dotproof-key-revocations/1`): the root seals the key ids it revokes, in its own domain (`dotproof-revocation/1`), and a verifier passing the file with `--revocations` drops exactly those keys from the resolved trust set. Only a pinned root's revocation counts — a rotated-to or stranger key cannot revoke its root or anyone else, and a revocation with a broken seal changes nothing. Two uses are worth separating: revoking a compromised rotated-to key (its receipts stop verifying even though a rotation to it exists), and a root revoking itself as it retires in favour of its successor (the successor stays trusted; the retired root's own seals stop verifying). Revoking a root does not cascade: keys rotated-to from it stay trusted, so dropping a whole subtree means revoking each key in it, or unpinning the root. A compromised root can of course revoke the legitimate successor, or rotate to an attacker's key, indistinguishably from genuine statements — pin roots carefully, and treat anything a key you no longer control signs as no better than that key. The tests check both uses above, non-root and broken-seal revocations having no effect, and file tampering.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- revoke --key keys/signing-key.json --revoke <compromised-key-id> --out revocation.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --rotations rotation.json --revocations revocation.json --model-dir models story.receipt.json
+```
+
+A revocation list is a snapshot a verifier must be given; DotProof does not fetch, date or expire one, so a revoked key's receipts still verify for any verifier that never sees (or ignores) the list. That is the same honesty boundary as timestamps: the mechanism proves who said what, not that everyone heard it.
 
 ## Building
 
