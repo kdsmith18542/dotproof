@@ -133,7 +133,7 @@ Each record's hash is SHA-256 over a fixed binary encoding that starts with a ta
 
 Signatures alone show who vouched for a run; only replay shows the run is true. Spot checks are cheap enough to pick a few random steps from each receipt.
 
-**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp, key rotation or revocation; the signing key file is not encrypted, so keep it private (keygen makes it readable only by you on Unix). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp, key rotation or revocation. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain to one another. Budget plans and manifests are Gate 4.
 
 The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
@@ -174,6 +174,21 @@ dotnet run -c Release --project tools/DotProof.Gate4 -- verify --trust keys/publ
 ```
 
 Keys come from the Gate 3 runner's `keygen`. `tools/DotProof.Gate4.Wasm` builds the same runner for WebAssembly; its `run.mjs` takes `-outdir` to copy the manifests out.
+
+## Encrypted signing keys
+
+A signing key file can be encrypted under a password instead of stored in plain text (`dotproof-signing-key-encrypted/1`): PBKDF2-HMAC-SHA256 with 600,000 iterations and a random 32-byte salt derives an AES-256 key, and AES-GCM encrypts the two seeds with a random nonce. The salt, iteration count, nonce, tag and key id are in the file; the key id is also the GCM associated data, so editing any of them fails decryption, as does a wrong password, and an absurd iteration count in a tampered file is refused before any derivation. Derived keys and plaintext seeds are zeroed after use. Plain `dotproof-signing-key/1` files still read exactly as before, and a password supplied for one is ignored, so `--password-env` is safe to pass either way. Receipts and manifests are unchanged: the same key seals the same bytes whether its file was encrypted or not. The tests pin an encryption of the fixed Gate 3 key against ciphertext computed with Node's OpenSSL, and check that tampered salt, nonce, ciphertext, tag, key id, KDF name and iteration count are all rejected.
+
+`keygen` encrypts only when asked, and the password is read from an environment variable, never from the command line (which shell history and process lists keep), so `--password-env` names the variable:
+
+```sh
+export DOTPROOF_SIGNING_KEY_PASSWORD='...'   # keep it secret, and keep it somewhere other than next to the key file
+dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys --password-env DOTPROOF_SIGNING_KEY_PASSWORD
+dotnet run -c Release --project tools/DotProof.Gate3 -- record --key keys/signing-key.json --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --out story.receipt.json
+dotnet run -c Release --project tools/DotProof.Gate4 -- tiles --model-dir models --key keys/signing-key.json --password-env DOTPROOF_SIGNING_KEY_PASSWORD --manifest story.manifest.json --out tiles
+```
+
+Encryption protects a key file at rest only. The password's strength bounds it (PBKDF2 slows guessing, but a weak password can still be brute-forced offline from the file), and it is not key rotation or revocation: a password known to anyone who can read the running process's environment does not protect the key while it is in use.
 
 ## Building
 

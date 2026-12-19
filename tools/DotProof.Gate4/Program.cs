@@ -25,12 +25,15 @@ using DotProof.Receipts.Conformance;
 //   --manifests-out DIR  write this run's signed manifests, receipts recorded from tiles and public key to DIR
 //
 // Commands:
-//   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] MODEL
+//   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] MODEL
 //          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key
 //   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling]
 //   verify-manifest --trust FILE [--tiles DIR] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
 //          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
+//          [--password-env VAR]
+//          --password-env VAR gives the password of an encrypted signing key from environment variable VAR
+//          (keygen is the Gate 3 runner's); without it a plain signing-key file is read as before
 //   verify --trust FILE --manifest FILE --tiles DIR [--memory BYTES] [--replay full|spot|steps|none] [--at 0,5,-1]
 //          [--spot-macs N] [--spot-seed N] [--path P] [--threads N] [--verbose] RECEIPT...
 //
@@ -183,7 +186,7 @@ int TilesCommand()
     Console.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
     if (OptionValue("--key") is string keyFile)
     {
-        var key = ReceiptFile.ReadSigningKey(File.ReadAllText(keyFile));
+        var key = ReceiptFile.ReadSigningKey(File.ReadAllText(keyFile), PasswordFromEnvironment());
         string output = OptionValue("--manifest") ?? throw new ArgumentException("--key needs --manifest FILE.");
         File.WriteAllText(output, ManifestFile.Write(key.Seal(m)));
         Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
@@ -229,7 +232,7 @@ int VerifyManifestCommand()
 
 int RecordCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")));
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
     string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
     ReceiptPublicKey trusted = OptionValue("--trust") is string trust ? ReceiptFile.ReadPublicKey(File.ReadAllText(trust)) : key.PublicKey;
     (SealedManifest manifest, ITileStore store) = TrustedManifest(trusted);
@@ -394,6 +397,14 @@ IEnumerable<string> Positional()
         if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
         yield return args[i];
     }
+}
+
+// The password for an encrypted signing key, from the environment variable --password-env names.
+string? PasswordFromEnvironment()
+{
+    if (OptionValue("--password-env") is not string name) return null;
+    return Environment.GetEnvironmentVariable(name) is { Length: > 0 } password ? password
+        : throw new ArgumentException($"--password-env {name} names an environment variable that is not set or is empty.");
 }
 
 string? OptionValue(string name)
