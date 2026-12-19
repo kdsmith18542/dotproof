@@ -82,6 +82,18 @@ public sealed class ReceiptSigningKey
         return new(rotation, Sign(SealDomain.Rotation, hash), newKey.Sign(SealDomain.Rotation, hash));
     }
 
+    /// <summary>
+    /// Seals a revocation statement issued by this key, in the revocation domain. Whether the revocation takes
+    /// effect is the verifier's call (see <see cref="KeyRotationVerifier"/>); sealing only proves it is this
+    /// key's statement.
+    /// </summary>
+    public SealedRevocation Seal(KeyRevocation revocation)
+    {
+        ArgumentNullException.ThrowIfNull(revocation);
+        if (!revocation.Issuer.SameKey(PublicKey)) throw new ArgumentException("This key is not the revocation's issuer.", nameof(revocation));
+        return new(revocation, Sign(SealDomain.Revocation, RevocationFormat.Hash(revocation)));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -107,6 +119,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
     public static readonly SealDomain Receipt = new(ReceiptFormat.SealTag, ReceiptFormat.MlDsaContext);
     public static readonly SealDomain Manifest = new(ManifestFormat.SealTag, ManifestFormat.MlDsaContext);
     public static readonly SealDomain Rotation = new(RotationFormat.SealTag, RotationFormat.MlDsaContext);
+    public static readonly SealDomain Revocation = new(RevocationFormat.SealTag, RevocationFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>

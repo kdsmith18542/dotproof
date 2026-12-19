@@ -239,6 +239,51 @@ public static class ReceiptFile
             RotationSeal(Need(dto.NewSeal, "new_seal"), rotation.NewKey, "new_seal"));
     }
 
+    public static string WriteRevocation(SealedRevocation sealedRevocation)
+    {
+        ArgumentNullException.ThrowIfNull(sealedRevocation);
+        KeyRevocation r = sealedRevocation.Revocation;
+        ReceiptSeal s = sealedRevocation.Seal;
+        var dto = new RevocationDto(RevocationFormat.Format, RotationKeyDtoOf(r.Issuer),
+            [.. r.RevokedKeyIds.Select(Hex)],
+            new SealDto(s.PublicKey.KeyIdHex, Convert.ToBase64String(s.PublicKey.MlDsa65), Convert.ToBase64String(s.PublicKey.Ed25519),
+                Convert.ToBase64String(s.MlDsa65Signature), Convert.ToBase64String(s.Ed25519Signature)),
+            RevocationFormat.HashHex(r));
+        return JsonSerializer.Serialize(dto, ReceiptJson.Default.RevocationDto);
+    }
+
+    /// <summary>
+    /// Parses a revocation file. Throws <see cref="InvalidDataException"/> if it is malformed or its stored hash
+    /// differs from the hash recomputed from its contents. Doesn't apply it; <see cref="KeyRotationVerifier"/>
+    /// does, and only for pinned-root issuers with valid seals.
+    /// </summary>
+    public static SealedRevocation ReadRevocation(string json)
+    {
+        RevocationDto dto;
+        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.RevocationDto) ?? throw new InvalidDataException("Empty revocation."); }
+        catch (JsonException e) { throw new InvalidDataException($"Not a revocation: {e.Message}", e); }
+        if (dto.Format != RevocationFormat.Format) throw new InvalidDataException($"Unknown revocation format {dto.Format ?? "(none)"}.");
+        ReceiptPublicKey issuer = RotationKey(Need(dto.Issuer, "issuer"), "issuer");
+        byte[][] ids = Need(dto.RevokedKeyIds, "revoked_key_ids").Select(s => Digest(Need(s, "revoked key id"), "revoked key id")).ToArray();
+        var revocation = new KeyRevocation(issuer, ids);
+        string hash;
+        try { hash = RevocationFormat.HashHex(revocation); }
+        catch (ArgumentException e) { throw new InvalidDataException($"The revocation can't be encoded: {e.Message}", e); }
+        if (!string.Equals(Need(dto.RevocationSha256, "revocation_sha256"), hash, StringComparison.Ordinal))
+            throw new InvalidDataException("The stored revocation_sha256 differs from the revocation's contents.");
+        SealDto sd = Need(dto.Seal, "seal");
+        var sealKey = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        if (!string.Equals(Need(sd.KeyId, "key_id"), sealKey.KeyIdHex, StringComparison.Ordinal))
+            throw new InvalidDataException("The seal's key_id differs from its public keys.");
+        byte[] mlDsa = Base64(sd.MlDsa65Signature, "ml_dsa_65_signature");
+        byte[] ed = Base64(sd.Ed25519Signature, "ed25519_signature");
+        if (mlDsa.Length != ReceiptSeal.MlDsa65SignatureSize)
+            throw new InvalidDataException($"The seal's ML-DSA-65 signature is {mlDsa.Length} bytes; it must be {ReceiptSeal.MlDsa65SignatureSize}.");
+        if (ed.Length != ReceiptSeal.Ed25519SignatureSize)
+            throw new InvalidDataException($"The seal's Ed25519 signature is {ed.Length} bytes; it must be {ReceiptSeal.Ed25519SignatureSize}.");
+        return new(revocation, new ReceiptSeal(sealKey, mlDsa, ed));
+    }
+
     private static RotationKeyDto RotationKeyDtoOf(ReceiptPublicKey key) =>
         new(key.KeyIdHex, Convert.ToBase64String(key.MlDsa65), Convert.ToBase64String(key.Ed25519));
 
@@ -378,6 +423,13 @@ internal sealed record RotationSealDto(
     [property: JsonPropertyName("ml_dsa_65_signature")] string? MlDsa65Signature,
     [property: JsonPropertyName("ed25519_signature")] string? Ed25519Signature);
 
+internal sealed record RevocationDto(
+    [property: JsonPropertyName("format")] string? Format,
+    [property: JsonPropertyName("issuer")] RotationKeyDto? Issuer,
+    [property: JsonPropertyName("revoked_key_ids")] string?[]? RevokedKeyIds,
+    [property: JsonPropertyName("seal")] SealDto? Seal,
+    [property: JsonPropertyName("revocation_sha256")] string? RevocationSha256);
+
 // Source-generated, so the trimmed WebAssembly build can read and write receipts.
 [JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ReceiptDto))]
@@ -385,4 +437,5 @@ internal sealed record RotationSealDto(
 [JsonSerializable(typeof(SigningKeyDto))]
 [JsonSerializable(typeof(EncryptedSigningKeyDto))]
 [JsonSerializable(typeof(RotationDto))]
+[JsonSerializable(typeof(RevocationDto))]
 internal sealed partial class ReceiptJson : JsonSerializerContext;

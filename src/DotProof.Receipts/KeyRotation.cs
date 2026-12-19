@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace DotProof.Receipts;
 
 /// <summary>
@@ -61,15 +63,21 @@ public static class RotationFormat
 /// <summary>
 /// Resolves which keys to trust from pinned roots through a set of sealed rotations: a new key is trusted when a
 /// rotation from an already trusted key to it is validly sealed by both. Resolution runs to a fixpoint, so the
-/// rotations may be given in any order and cycles terminate. This adds trust; it never removes a root, so a
-/// rotated-away key stays trusted for as long as it is pinned — rotation is not revocation.
+/// rotations may be given in any order and cycles terminate. The revocation-aware overload then removes exactly
+/// the key ids a pinned root revoked in a validly sealed revocation; keys rotated-to from a revoked key are not
+/// removed by that alone, so revoking a compromised subtree means listing its keys (or unpinning the root, which
+/// drops the whole subtree, the compromised root included).
 /// </summary>
 public static class KeyRotationVerifier
 {
-    public static IReadOnlyList<ReceiptPublicKey> Resolve(IReadOnlyList<SealedRotation> rotations, IReadOnlyList<ReceiptPublicKey> trustedRoots)
+    public static IReadOnlyList<ReceiptPublicKey> Resolve(IReadOnlyList<SealedRotation> rotations, IReadOnlyList<ReceiptPublicKey> trustedRoots) =>
+        Resolve(rotations, trustedRoots, []);
+
+    public static IReadOnlyList<ReceiptPublicKey> Resolve(IReadOnlyList<SealedRotation> rotations, IReadOnlyList<ReceiptPublicKey> trustedRoots, IReadOnlyList<SealedRevocation> revocations)
     {
         ArgumentNullException.ThrowIfNull(rotations);
         ArgumentNullException.ThrowIfNull(trustedRoots);
+        ArgumentNullException.ThrowIfNull(revocations);
         var trusted = new List<ReceiptPublicKey>(trustedRoots);
         bool IsTrusted(ReceiptPublicKey key) => trusted.Any(k => k.SameKey(key));
 
@@ -87,6 +95,12 @@ public static class KeyRotationVerifier
                 }
             }
         }
-        return trusted;
+        // Only a pinned root can revoke: a revocation from any other key (rotated-to, stranger, or the revoked
+        // key itself) changes nothing, and a broken seal changes nothing either.
+        var revoked = revocations
+            .Where(r => trustedRoots.Any(root => root.SameKey(r.Revocation.Issuer)) && r.SealValid())
+            .SelectMany(r => r.Revocation.RevokedKeyIds)
+            .ToList();
+        return [.. trusted.Where(key => !revoked.Any(id => CryptographicOperations.FixedTimeEquals(id, key.KeyId)))];
     }
 }

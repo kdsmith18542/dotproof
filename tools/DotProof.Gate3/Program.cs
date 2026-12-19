@@ -31,7 +31,11 @@ using DotProof.Receipts.Conformance;
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
 //          [--rotations F1,F2,...] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
-//          trust from the --trust root through sealed key rotations written by the rotate command)
+//          trust from the --trust root through sealed key rotations written by the rotate command, and
+//          --revocations F1,F2,... removes keys a revocation by that root lists)
+//   revoke --key FILE --revoke KEYID[,KEYID...] --out FILE [--password-env VAR]
+//          write a revocation, sealed by FILE's key, of the listed key ids (it takes effect for a verifier
+//          that pins that key as a root and passes the file with --revocations)
 //   rotate --old-key FILE --new-key FILE --out FILE [--password-env VAR]
 //          write a rotation from the old key to the new key, sealed by both (the password, if either key file
 //          is encrypted, is the one in VAR, for both)
@@ -50,7 +54,8 @@ try
         "record" => RecordCommand(),
         "verify" => VerifyCommand(),
         "rotate" => RotateCommand(),
-        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate."),
+        "revoke" => RevokeCommand(),
+        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke."),
     };
 }
 catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException)
@@ -219,6 +224,24 @@ int RotateCommand()
     return 0;
 }
 
+int RevokeCommand()
+{
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("revoke needs --key FILE (the issuer's signing key).")), PasswordFromEnvironment());
+    string[] hexIds = (OptionValue("--revoke") ?? throw new ArgumentException("revoke needs --revoke KEYID[,KEYID...]."))
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    if (hexIds.Length == 0) throw new ArgumentException("--revoke names no key ids.");
+    byte[][] ids = [.. hexIds.Order().Select(ParseKeyId)];
+    string output = OptionValue("--out") ?? throw new ArgumentException("revoke needs --out FILE.");
+    SealedRevocation revocation = key.Seal(new KeyRevocation(key.PublicKey, ids));
+    File.WriteAllText(output, ReceiptFile.WriteRevocation(revocation));
+    Console.WriteLine($"Wrote {output}: {key.PublicKey.KeyIdHex[..16]} revokes {ids.Length} key(s) ({string.Join(", ", ids.Select(id => Convert.ToHexStringLower(id)[..12]))})");
+    return 0;
+}
+
+byte[] ParseKeyId(string s) =>
+    s.Length == 64 && s.All(char.IsAsciiHexDigit) ? Convert.FromHexString(s)
+        : throw new ArgumentException($"--revoke value {s} is not a key id (64 hex digits).");
+
 int VerifyCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
@@ -235,12 +258,18 @@ int VerifyCommand()
     if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
 
     IReadOnlyList<ReceiptPublicKey> trustedKeys = [trusted];
-    if (OptionValue("--rotations") is string rotationFiles)
+    var rotations = OptionValue("--rotations") is string rotationFiles
+        ? rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList()
+        : new List<SealedRotation>();
+    var revocations = OptionValue("--revocations") is string revocationFiles
+        ? revocationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList()
+        : new List<SealedRevocation>();
+    if (rotations.Count > 0 || revocations.Count > 0)
     {
-        var rotations = rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList();
-        trustedKeys = KeyRotationVerifier.Resolve(rotations, trustedKeys);
-        Console.WriteLine($"Rotations from {trusted.KeyIdHex[..16]} resolve to {trustedKeys.Count} trusted key(s).");
+        trustedKeys = KeyRotationVerifier.Resolve(rotations, trustedKeys, revocations);
+        Console.WriteLine($"Trust chain from {trusted.KeyIdHex[..16]}: {rotations.Count} rotation(s), {revocations.Count} revocation(s) -> {trustedKeys.Count} trusted key(s).");
     }
 
     string[] files = [.. Positional()];
