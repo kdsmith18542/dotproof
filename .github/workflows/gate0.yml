@@ -238,6 +238,17 @@ jobs:
           if gate3 record --key ekeys/signing-key.json --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --steps 64 --out bad-encrypted.receipt.json; then
             echo "::error::A wrong password decrypted the signing key."; exit 1
           fi
+      - name: Key rotation end to end
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          gate3 keygen --out nkeys
+          gate3 rotate --old-key keys/signing-key.json --new-key nkeys/signing-key.json --out rotation.json
+          gate3 record --key nkeys/signing-key.json --model-dir models --prompt "Once upon a time" --steps 64 \
+            --temperature-q16 65536 --seed 7 --out rotated.receipt.json
+          gate3 verify --trust keys/public-key.json --rotations rotation.json --model-dir models rotated.receipt.json
+          if gate3 verify --trust keys/public-key.json --model-dir models rotated.receipt.json; then
+            echo "::error::A rotated key's receipt verified from the root alone, without the rotation."; exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: manifests-*

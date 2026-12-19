@@ -70,6 +70,18 @@ public sealed class ReceiptSigningKey
     /// </summary>
     public SealedManifest Seal(ModelManifest manifest) => new(manifest, Sign(SealDomain.Manifest, ManifestFormat.Hash(manifest)));
 
+    /// <summary>
+    /// Rotates trust from this key to <paramref name="newKey"/>: this key seals the rotation and the new key
+    /// co-seals it, both in the rotation domain, so neither seal can be passed off as a receipt or manifest seal.
+    /// </summary>
+    public SealedRotation SealRotation(ReceiptSigningKey newKey)
+    {
+        ArgumentNullException.ThrowIfNull(newKey);
+        var rotation = new KeyRotation(PublicKey, newKey.PublicKey);
+        byte[] hash = RotationFormat.Hash(rotation);
+        return new(rotation, Sign(SealDomain.Rotation, hash), newKey.Sign(SealDomain.Rotation, hash));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -94,6 +106,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
 {
     public static readonly SealDomain Receipt = new(ReceiptFormat.SealTag, ReceiptFormat.MlDsaContext);
     public static readonly SealDomain Manifest = new(ManifestFormat.SealTag, ManifestFormat.MlDsaContext);
+    public static readonly SealDomain Rotation = new(RotationFormat.SealTag, RotationFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>
