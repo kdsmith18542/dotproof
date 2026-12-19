@@ -276,8 +276,8 @@ jobs:
           gate4 tiles --model-dir models --tile-bytes 4096 --key keys4/signing-key.json --manifest story.manifest.json --out tiles
           gate4 plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memory 200k --sampling
           gate4 record --key keys4/signing-key.json --manifest story.manifest.json --tiles tiles --tokenizer models/tok512.bin \
-            --prompt "Once upon a time" --steps 48 --temperature-q16 65536 --seed 7 --memory 200k --out story4.receipt.json
-          gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --verbose story4.receipt.json
+            --prompt "Once upon a time" --steps 48 --temperature-q16 65536 --seed 7 --memory 200k --tile-cache 1m --out story4.receipt.json
+          gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --tile-cache 1m --verbose story4.receipt.json
           gate4 verify --trust keys4/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k --replay spot story4.receipt.json
           # Change one byte of one tile: the manifest check and a full replay must both fail.
           tiles=(tiles/*)
