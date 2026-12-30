@@ -14,7 +14,7 @@ namespace DotProof.Model;
 /// </para>
 /// <para>
 /// Every weight matrix goes through <see cref="Int8MatMul"/> on the chosen <see cref="IsaPath"/> (see
-/// <see cref="Linear"/>). Attention's two sums run on the same path (see <see cref="Attention"/>) and are exact: a score is
+/// <see cref="Linear"/>, which rounds its inputs to 8 or 16 bits as the settings say). Attention's two sums run on the same path (see <see cref="Attention"/>) and are exact: a score is
 /// q·k / sqrt(head size), rounded half up to Q16.16; the softmax gives Q2.30 weights; the output is Σ p·v,
 /// rounded half up to Q16.16. Heads don't depend on each other, so with more than one thread they are shared out.
 /// Residual adds saturate at the int32 range.
@@ -41,7 +41,7 @@ public sealed class Transformer
     /// <summary>How many positions the key/value cache holds; <see cref="Forward"/> can't go past it.</summary>
     public int MaxPositions { get; }
 
-    /// <summary>Multiply-adds done by the int8 matrix multiplies so far (rows × in × out per multiply).</summary>
+    /// <summary>Multiply-adds done by the int8 matrix multiplies so far: rows × in × out per multiply, twice that with 16-bit activations.</summary>
     public long MatMulMacs { get; private set; }
 
     /// <summary>Multiply-adds done by attention so far (q·k and p·v, head size each, per head and attended position).</summary>
@@ -177,8 +177,10 @@ public sealed class Transformer
 
     private void Apply(QuantMatrix w, ReadOnlySpan<int> x, Span<int> y, int rows)
     {
-        MatMulMacs += (long)rows * w.Rows * w.Cols;
-        Linear.Apply(Path, w, x, y, rows, MaxThreads, _scratch);
+        bool split = _c.Settings.ActivationBits == 16;
+        MatMulMacs += (split ? 2L : 1L) * rows * w.Rows * w.Cols;
+        if (split) Linear.ApplySplit(Path, w, x, y, rows, MaxThreads, _scratch);
+        else Linear.Apply(Path, w, x, y, rows, MaxThreads, _scratch);
     }
 
     private void Norm(ReadOnlySpan<int> x, int[] gains, Span<int> y, int rows)

@@ -28,7 +28,10 @@ public enum StopReason : byte
 /// <param name="ModelSha256">SHA-256 of the checkpoint file.</param>
 /// <param name="TokenizerSha256">SHA-256 of the tokenizer file.</param>
 /// <param name="QuantizedSha256">SHA-256 of the integer model built from the checkpoint (<c>QuantizedModel.Sha256</c>).</param>
-/// <param name="Settings">The model's settings that no tensor shows. Format 1 leaves them out, because it is only for llama2.c's.</param>
+/// <param name="Settings">
+/// The model's settings that no tensor shows. Format 1 leaves them out, because it is only for llama2.c's. The file and the
+/// hash don't repeat the activation bits, which <paramref name="Arithmetic"/> stands for.
+/// </param>
 /// <param name="TemperatureQ16">0 for greedy, otherwise the sampling temperature in Q16.16.</param>
 /// <param name="Seed">The sampler's seed (0 for greedy).</param>
 /// <param name="StopTokens">The run stops when the model produces one of these: ascending, without repeats, empty for none.</param>
@@ -51,7 +54,7 @@ public sealed record ReceiptHeader(
     /// settings, and BOS or nothing as the stop token), format 2 otherwise. So each run has exactly one receipt, and a
     /// file that claims the other format is rejected when read.
     /// </summary>
-    public int Version => Arithmetic != ModelSettings.Int2 && Settings == ModelSettings.Llama2C
+    public int Version => Arithmetic is not (ModelSettings.Int2 or ModelSettings.Int3) && Settings == ModelSettings.Llama2C
         && (StopTokens.Count == 0 || StopTokens.SequenceEqual(Model.StopTokens.Llama2C)) ? 1 : 2;
 
     public byte[] Hash()

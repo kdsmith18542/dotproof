@@ -81,6 +81,7 @@ public class ReplayTests
             (Gate3Check.Synthetic, Gate3Check.SyntheticSampled(IsaPath.Scalar)),
             (Gate3Check.SyntheticSettings, Gate3Check.SettingsGreedy(IsaPath.Scalar)), // ends at a stop token
             (Gate3Check.SyntheticSettings, Gate3Check.SettingsSampled(IsaPath.Scalar)),
+            (Gate3Check.SyntheticSplit, Gate3Check.SplitGreedy(IsaPath.Scalar)),
         })
         {
             IsaPath path = Int8MatMul.SupportedPaths().Last();

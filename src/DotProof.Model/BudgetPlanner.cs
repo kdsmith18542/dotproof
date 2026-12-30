@@ -151,6 +151,7 @@ public static class BudgetPlanner
         long matrix = vocab * dim + 8 * vocab;
         long layer = TileLayout.LayerBytes(c);
         long widest = Math.Max(dim, hid);
+        int halves = c.Settings.ActivationBits / 8; // int8 rows the multiply takes per input row
         return new MemoryUse(
             Embedding: matrix,
             Classifier: c.SharedClassifier ? 0 : matrix,
@@ -160,8 +161,8 @@ public static class BudgetPlanner
             TileBuffer: TileLayout.LargestTile(c, tileBytes),
             KeyValueCache: 2L * 4 * c.Layers * positions * kv,
             Activations: 4 * m * (5 * dim + 2 * kv + 2 * hid) + 2L * 4 * positions * Transformer.AttentionThreads(c, run.MaxThreads),
-            // The multiply's scratch: int8 inputs (rows × widest input), int64 row maxima, int32 outputs (rows × widest output, or the vocabulary for the classifier).
-            Scratch: m * widest + 8L * m + 4 * Math.Max(m * widest, vocab),
+            // The multiply's scratch: int8 inputs (rows × widest input), one int64 per row, int32 outputs (rows × widest output, or the vocabulary for the classifier).
+            Scratch: halves * m * widest + 8L * m + 4 * halves * Math.Max(m * widest, vocab),
             Logits: 4 * vocab,
             Sampler: run.Sampling ? 2 * 4 * vocab : 0);
     }
@@ -183,7 +184,7 @@ public static class BudgetPlanner
     {
         long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
         long perRow = c.Layers * (2 * dim * dim + 2 * kv * dim + 3 * dim * hid);
-        long matMul = rows * perRow + logitsComputed * c.VocabSize * dim;
+        long matMul = (rows * perRow + logitsComputed * c.VocabSize * dim) * (c.Settings.ActivationBits / 8);
         long attention = c.Layers * 2 * dim * (rows * (rows + 1) / 2); // row at position t attends to t + 1 positions, head size × heads = dim
         return (matMul, attention, matMul + attention);
     }

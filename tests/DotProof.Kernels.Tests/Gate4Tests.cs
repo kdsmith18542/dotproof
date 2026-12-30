@@ -91,6 +91,20 @@ public class Gate4Tests
     }
 
     [Fact]
+    public void A_model_with_16_bit_activations_runs_from_tiles_as_planned()
+    {
+        Gate4Subject s = Gate4Check.SyntheticSplit;
+        (ModelManifest m, MemoryTileStore store) = Gate4Check.Build(s);
+        AllPass(Gate4Check.Tiles(s, m, store, Gate4Check.SplitManifestSha256, Gate4Check.SettingsTiles), 7);
+        AllPass(Gate4Check.Plans(s, m, store, SyntheticSplitCheck.GreedyLogitsSha256), 1 + 3 * (m.Config.Layers + 1));
+        AllPass(Gate4Check.Replays(s, m, store), 4 * (m.Config.Layers + 1));
+        AllPass(Gate4Check.Planner(s, m), 10);
+        AllPass(Gate4Check.Manifests(s, m, store, ReceiptSigningKey.Generate()), 40);
+        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
+            Gate3Check.SplitSampledHead), 7);
+    }
+
+    [Fact]
     public void Tiles_cover_every_row_and_scale_exactly_once()
     {
         foreach ((TensorKind kind, int rows, int cols, int tileBytes) in new[]

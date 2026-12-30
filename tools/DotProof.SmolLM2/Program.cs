@@ -15,17 +15,22 @@ using DotProof.Tools;
 //                      all three are checked by SHA-256
 //   --fetch            download whichever of them is missing from Hugging Face first (270 MB), then check it
 //   --fetch-only       with --fetch: stop after downloading
-//   --check FILE       fail if the results differ from FILE (tests/DotProof.Kernels.Tests/smollm2-golden.json)
+//   --activations 8|16 bits each activation is rounded to: 16 (dotproof-int/3, the default) or 8 (dotproof-int/2)
+//   --check FILE       fail if the results differ from FILE (in tests/DotProof.Kernels.Tests: smollm2-int3-golden.json, or
+//                      smollm2-golden.json with --activations 8)
 //   --golden           print that file's JSON and stop
 //   --require A,B      fail if any of these paths is not supported here
 //   --receipt-out DIR  write the sealed receipt and this run's public key to DIR
-//   --accuracy FILE    compare with the float model on the texts in FILE, which are separated by lines holding only ===
+//   --accuracy FILE    compare both activation roundings with the float model on the texts in FILE, which are separated by
+//                      lines holding only ===
 //   --weights-only     with --accuracy: also run the rounded weights in floating point, to show how much of the loss is
 //                      theirs and how much comes from rounding the activations
 CommandLine options;
+int activationBits;
 try
 {
-    options = CommandLine.Parse("", args, new CommandSpec(["--model-dir", "--check", "--require", "--receipt-out", "--accuracy"], ["--fetch", "--fetch-only", "--golden", "--weights-only"]));
+    options = CommandLine.Parse("", args, new CommandSpec(["--model-dir", "--check", "--require", "--receipt-out", "--accuracy", "--activations"], ["--fetch", "--fetch-only", "--golden", "--weights-only"]));
+    activationBits = options.ActivationBits(HuggingFaceLlama.DefaultActivationBits);
 }
 catch (ArgumentException e)
 {
@@ -39,7 +44,7 @@ if (options.Has("--fetch-only")) return 0;
 
 int threads = Environment.ProcessorCount;
 var clock = Stopwatch.StartNew();
-using SmolLM2.Loaded loaded = SmolLM2.Load(dir);
+using SmolLM2.Loaded loaded = SmolLM2.Load(dir, activationBits);
 double loadSeconds = clock.Elapsed.TotalSeconds;
 var model = new ReceiptModel(loaded.Model, Convert.FromHexString(SmolLM2.ModelSha256), Convert.FromHexString(SmolLM2.TokenizerSha256));
 int[] prompt = loaded.Tokenizer.Encode(SmolLM2.Prompt);
@@ -70,7 +75,7 @@ void Check(string label, bool ok, string good, string bad)
 }
 foreach (string p in (options.Value("--require") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
     Check(p, Enum.TryParse(p, out IsaPath path) && supported.Contains(path), "supported here", "REQUIRED PATH MISSING");
-Console.WriteLine($"Checked, read and quantized SmolLM2-135M in {loadSeconds:F1} s");
+Console.WriteLine($"Checked, read and quantized SmolLM2-135M in {loadSeconds:F1} s; {loaded.Model.Config.Settings.Arithmetic}, {activationBits}-bit activations");
 
 clock.Restart();
 ReceiptChain chain = Record(IsaPath.Scalar);
@@ -116,23 +121,27 @@ if (options.Value("--accuracy") is string textFile)
     clock.Restart();
     // The caches are overwritten from position 0 for each text.
     var original = FloatReference.FromSafetensors(loaded.Weights, loaded.Model.Config, longest, threads);
-    FloatReference? weightsOnly = options.Has("--weights-only") ? FloatReference.FromQuantized(loaded.Model, longest, threads) : null;
+    var models = new List<AccuracyModel>();
+    foreach (int bits in new[] { 8, 16 })
+        models.Add(AccuracyModel.Integer($"{bits}-bit activations", loaded.Model.WithActivationBits(bits), longest, supported[^1], threads));
+    if (options.Has("--weights-only")) models.Add(new("only the weights rounded", FloatReference.FromQuantized(loaded.Model, longest, threads).Forward));
     Console.WriteLine($"\n== accuracy against the float model, {texts.Length} texts (a report, not a check)");
-    var total = new Accuracy(0, 0, 0, 0, 0, 0, 0, 0);
     void Report(string name, Accuracy a)
     {
         double n = a.Predictions;
-        Console.WriteLine($"  {name}: {n} predictions, same top token {100 * a.SameTop / n:F1}%, loss {a.FloatLoss / n:F4} float -> {a.IntegerLoss / n:F4} integer, next token right {a.FloatRight} -> {a.IntegerRight}");
-        if (weightsOnly is not null) Console.WriteLine($"    only the weights rounded: same top token {100 * a.WeightsOnlySameTop / n:F1}%, loss {a.WeightsOnlyLoss / n:F4}");
+        Console.WriteLine($"  {name}: {n} predictions; float weights: loss {a.FloatLoss / n:F4}, perplexity {Math.Exp(a.FloatLoss / n):F2}, next token right {a.FloatRight}");
+        foreach (AccuracyScore m in a.Models)
+            Console.WriteLine($"    {m.Name}: same top token {100 * m.SameTop / n:F1}%, loss {m.Loss / n:F4}, perplexity {Math.Exp(m.Loss / n):F2}, next token right {m.Right}");
     }
+    Accuracy? total = null;
     for (int i = 0; i < texts.Length; i++)
     {
-        Accuracy a = Accuracy.Measure(loaded.Model, original, weightsOnly, texts[i], supported[^1], threads);
-        total += a;
+        Accuracy a = Accuracy.Measure(original, models, texts[i]);
+        total = total is null ? a : total + a;
         Report($"text {i + 1}", a);
     }
-    Report("all", total);
-    Console.WriteLine($"  perplexity {Math.Exp(total.FloatLoss / total.Predictions):F2} float -> {Math.Exp(total.IntegerLoss / total.Predictions):F2} integer; took {clock.Elapsed.TotalSeconds:F0} s");
+    Report("all", total!);
+    Console.WriteLine($"  took {clock.Elapsed.TotalSeconds:F0} s");
 }
 
 Console.WriteLine(failures == 0 ? "\nPASS" : $"\nFAIL: {failures} problem(s).");

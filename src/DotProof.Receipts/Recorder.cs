@@ -19,6 +19,21 @@ public sealed record ReceiptModel(IModelWeights Model, byte[] ModelSha256, byte[
     /// </summary>
     public byte[] QuantizedSha256 => _quantized ??= Convert.FromHexString(Model.Sha256());
 
+    private ReceiptModel? _otherBits;
+
+    /// <summary>
+    /// The same files and weights with <paramref name="bits"/>-bit activations. A verifier uses it to replay a receipt in
+    /// the arithmetic the receipt names; the receipt must still match the resulting model's own hash. Only a model in memory can
+    /// change: tiles come with a manifest, which fixes the arithmetic.
+    /// </summary>
+    public ReceiptModel WithActivationBits(int bits)
+    {
+        if (bits == Model.Config.Settings.ActivationBits) return this;
+        if (Model is not QuantizedModel weights) throw new ArgumentException("A model read from tiles keeps its manifest's activation bits.", nameof(bits));
+        if (_otherBits?.Model.Config.Settings.ActivationBits != bits) _otherBits = new ReceiptModel(weights.WithActivationBits(bits), ModelSha256, TokenizerSha256);
+        return _otherBits;
+    }
+
     /// <summary>Builds the integer model from a checkpoint file and hashes both files.</summary>
     /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
     public static ReceiptModel FromFiles(byte[] checkpointFile, byte[] tokenizerFile, ModelSettings? settings = null) =>

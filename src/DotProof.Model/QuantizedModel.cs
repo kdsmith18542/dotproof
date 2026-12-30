@@ -86,6 +86,18 @@ public sealed class QuantizedModel : IModelWeights
         (Config, Embedding, Layers, FinalNorm, Classifier) = (config, embedding, layers, finalNorm, classifier);
     }
 
+    /// <summary>
+    /// The same integer weights run with <paramref name="bits"/>-bit activations (8 or 16). It is another model, with its own
+    /// arithmetic name and hash; the two share their weights in memory.
+    /// </summary>
+    public QuantizedModel WithActivationBits(int bits)
+    {
+        if (bits == Config.Settings.ActivationBits) return this;
+        ModelSettings settings = Config.Settings with { ActivationBits = bits };
+        if (settings.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(bits));
+        return new QuantizedModel(Config with { Settings = settings }, Embedding, [.. Layers], FinalNorm, Classifier);
+    }
+
     /// <summary>Quantizes a float32 checkpoint.</summary>
     /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
     public static QuantizedModel FromCheckpoint(Llama2Checkpoint ck, ModelSettings? settings = null)

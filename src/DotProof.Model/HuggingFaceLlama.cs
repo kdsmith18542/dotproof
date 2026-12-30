@@ -12,12 +12,23 @@ namespace DotProof.Model;
 public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> StopTokens)
 {
     /// <summary>
+    /// The activation bits a Hugging Face model gets when nobody says: 16, because it stays much closer to the float model.
+    /// llama2.c models keep 8, so their hashes and receipts don't change.
+    /// </summary>
+    public const int DefaultActivationBits = 16;
+
+    /// <summary>
     /// Reads config.json. Anything that would change the results and that DotProof doesn't do is refused, never ignored:
     /// another model type or activation, biases, scaled rotary frequencies, a separate head size, quantized weights.
     /// Fields left out take the defaults Hugging Face's Llama has. Fields that don't affect the results are ignored.
     /// </summary>
-    public static HuggingFaceLlama ParseConfig(ReadOnlyMemory<byte> json)
+    /// <param name="activationBits">
+    /// How finely DotProof rounds activations (<see cref="ModelSettings.ActivationBits"/>), which is its own choice and not in
+    /// the file: 16 (<see cref="ModelSettings.Int3"/>) unless told otherwise, or 8 (<see cref="ModelSettings.Int2"/>).
+    /// </param>
+    public static HuggingFaceLlama ParseConfig(ReadOnlyMemory<byte> json, int activationBits = DefaultActivationBits)
     {
+        if (activationBits is not (8 or 16)) throw new ArgumentOutOfRangeException(nameof(activationBits), "Activations have 8 or 16 bits.");
         using JsonDocument doc = StrictJson.Parse(json, "config", maxDepth: 64);
         // A null means the same as leaving the field out.
         Dictionary<string, JsonElement> f = StrictJson.Properties(doc.RootElement, "config")
@@ -31,7 +42,7 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
 
         int dim = Int(f, "hidden_size"), heads = Int(f, "num_attention_heads");
         int kvHeads = f.ContainsKey("num_key_value_heads") ? Int(f, "num_key_value_heads") : heads;
-        var settings = new ModelSettings(RopeBase(f), RopeLayout.Half, Epsilon(f));
+        var settings = new ModelSettings(RopeBase(f), RopeLayout.Half, Epsilon(f), ActivationBits: activationBits);
         var config = new ModelConfig(dim, Int(f, "intermediate_size"), Int(f, "num_hidden_layers"), heads, kvHeads,
             Int(f, "vocab_size"), Int(f, "max_position_embeddings"), Flag(f, "tie_word_embeddings"))
         {

@@ -53,6 +53,12 @@ public static class Gate4Check
     public static Gate4Subject SyntheticSettings { get; } = new("synthetic settings", SyntheticSettingsCheck.Model, Gate3Check.SyntheticSettings.ModelSha256,
         Gate3Check.SyntheticSettings.TokenizerSha256, SyntheticTileBytes, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps) { StopTokens = SyntheticSettingsCheck.StopTokens };
 
+    /// <summary>The manifest hash of the second synthetic model with 16-bit activations (<see cref="SyntheticSplitCheck"/>). Its tiles are the same.</summary>
+    public const string SplitManifestSha256 = "b981f18a3ca6c061578e5e4fbb1cc60f4900be0f158622d192803a0661633cc6";
+
+    /// <summary>The second synthetic model with 16-bit activations.</summary>
+    public static Gate4Subject SyntheticSplit { get; } = SyntheticSettings with { Label = "synthetic split", Model = SyntheticSplitCheck.Model };
+
     /// <summary>Splits the subject's model into tiles in a new in-memory store and returns its manifest.</summary>
     public static (ModelManifest Manifest, MemoryTileStore Store) Build(Gate4Subject s)
     {
@@ -326,6 +332,8 @@ public static class Gate4Check
         ModelSettings settings = m.Config.Settings;
         SealedManifest Resettle(ModelSettings x) => key.Seal(m with { Config = m.Config with { Settings = x }, Arithmetic = x.Arithmetic });
 
+        string[] otherArithmetics = [.. new[] { ModelSettings.Int1, ModelSettings.Int2, ModelSettings.Int3 }.Where(a => a != settings.Arithmetic)];
+
         var cases = new List<(string Name, SealedManifest Manifest, ManifestVerifyOptions Options)>
         {
             ("a tile with one bit flipped in the store", good, new(trusted, Damaged(d => d.Replace(firstTile, Flip(payload, length / 2))))),
@@ -342,7 +350,9 @@ public static class Gate4Check
             ("a tile dropped from a tensor, trusted reseal", key.Seal(WithTensor(0, embedding with { Tiles = [.. embedding.Tiles.Skip(1)] })), new(trusted)),
             ("tensor renamed, trusted reseal", key.Seal(WithTensor(1, m.Tensors[1] with { Name = "layers.0.attention_gain" })), new(trusted)),
             ("arithmetic name changed, trusted reseal", key.Seal(m with { Arithmetic = "dotproof-int/0" }), new(trusted)),
-            ("the other arithmetic's name, trusted reseal", key.Seal(m with { Arithmetic = settings.Arithmetic == ModelSettings.Int1 ? ModelSettings.Int2 : ModelSettings.Int1 }), new(trusted)),
+            ($"{otherArithmetics[0]} as the arithmetic's name, trusted reseal", key.Seal(m with { Arithmetic = otherArithmetics[0] }), new(trusted)),
+            ($"{otherArithmetics[1]} as the arithmetic's name, trusted reseal", key.Seal(m with { Arithmetic = otherArithmetics[1] }), new(trusted)),
+            ("the other activation rounding, trusted reseal", Resettle(settings with { ActivationBits = 24 - settings.ActivationBits }), new(trusted, store)),
             ("another rotary base, trusted reseal", Resettle(settings with { RopeBase = settings.RopeBase + 1 }), new(trusted, store)),
             ("the other pair layout, trusted reseal", Resettle(settings with { RopeLayout = 1 - settings.RopeLayout }), new(trusted, store)),
             ("another norm epsilon, trusted reseal", Resettle(settings with { NormEpsilonQ32 = settings.NormEpsilonQ32 + 1 }), new(trusted, store)),

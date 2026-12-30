@@ -129,8 +129,8 @@ public static class Verifier
     public static string? CheckStructure(ReceiptChain chain)
     {
         ReceiptHeader h = chain.Header;
-        if (h.Arithmetic is not (ModelSettings.Int1 or ModelSettings.Int2))
-            return $"made with arithmetic {h.Arithmetic}; this verifier has {ModelSettings.Int1} and {ModelSettings.Int2}";
+        if (h.Arithmetic is not (ModelSettings.Int1 or ModelSettings.Int2 or ModelSettings.Int3))
+            return $"made with arithmetic {h.Arithmetic}; this verifier has {ModelSettings.Int1}, {ModelSettings.Int2} and {ModelSettings.Int3}";
         if (h.Settings.Problem() is string settingsProblem) return $"model settings: {settingsProblem}";
         if (h.Settings.Arithmetic != h.Arithmetic) return $"made with arithmetic {h.Arithmetic}, but its settings ({Describe(h.Settings)}) belong to {h.Settings.Arithmetic}";
         if (StopTokens.Problem(h.StopTokens) is string stopProblem) return stopProblem;
@@ -172,7 +172,7 @@ public static class Verifier
 
     /// <summary>A model's settings in words, for messages.</summary>
     internal static string Describe(ModelSettings s) =>
-        $"rotary base {s.RopeBase}, {(Enum.IsDefined(s.RopeLayout) ? ReceiptFile.LayoutName(s.RopeLayout) : "unknown")} pairs, epsilon {s.NormEpsilonQ32}/2^32{(s.QkNorm ? ", query and key norms" : "")}";
+        $"rotary base {s.RopeBase}, {(Enum.IsDefined(s.RopeLayout) ? ReceiptFile.LayoutName(s.RopeLayout) : "unknown")} pairs, epsilon {s.NormEpsilonQ32}/2^32, {s.ActivationBits}-bit activations{(s.QkNorm ? ", query and key norms" : "")}";
 
     private static string? CheckContext(ReceiptChain chain, ModelConfig config)
     {

@@ -28,7 +28,7 @@ public static class SyntheticSafetensors
     public static QuantizedModel Load(string dtype)
     {
         using var file = new SafetensorsFile(new MemoryStream(ModelFile(dtype)));
-        return QuantizedModel.FromSafetensors(file, HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(Config)).Config);
+        return QuantizedModel.FromSafetensors(file, HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(Config), activationBits: 8).Config);
     }
 
     /// <summary>The model's safetensors file, with its tensors in name order as the reference writer puts them.</summary>

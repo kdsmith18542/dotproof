@@ -69,7 +69,7 @@ public static class ReceiptFile
         else
         {
             if (hd.StopAtBos is not null) throw new InvalidDataException($"A {ReceiptFormat.Format2} receipt has stop_tokens, not stop_at_bos.");
-            settings = Need(hd.Settings, "settings").Read();
+            settings = Need(hd.Settings, "settings").Read(Need(hd.Arithmetic, "arithmetic"));
             stopTokens = Need(hd.StopTokens, "stop_tokens");
         }
         if (!ulong.TryParse(Need(hd.Seed, "seed"), NumberStyles.None, CultureInfo.InvariantCulture, out ulong seed))
@@ -442,7 +442,10 @@ internal sealed record HeaderDto(
     [property: JsonPropertyName("prompt_tokens")] int[]? PromptTokens,
     [property: JsonPropertyName("hash")] string? Hash);
 
-/// <summary>A model's settings in a receipt or manifest file. Every field must be there.</summary>
+/// <summary>
+/// A model's settings in a receipt or manifest file. Every field must be there. The activation bits aren't one: the
+/// arithmetic's name, which is next to the settings in both files, stands for them.
+/// </summary>
 internal sealed record SettingsDto(
     [property: JsonPropertyName("rope_base")] int? RopeBase,
     [property: JsonPropertyName("rope_layout")] string? RopeLayout,
@@ -451,11 +454,12 @@ internal sealed record SettingsDto(
 {
     public static SettingsDto Of(ModelSettings s) => new(s.RopeBase, ReceiptFile.LayoutName(s.RopeLayout), s.NormEpsilonQ32, s.QkNorm);
 
-    public ModelSettings Read() => new(
+    public ModelSettings Read(string arithmetic) => new(
         RopeBase ?? throw Missing("rope_base"),
         ReceiptFile.ParseLayout(RopeLayout ?? throw Missing("rope_layout")),
         NormEpsilonQ32 ?? throw Missing("norm_epsilon_q32"),
-        QkNorm ?? throw Missing("qk_norm"));
+        QkNorm ?? throw Missing("qk_norm"),
+        ModelSettings.ActivationBitsOf(arithmetic));
 
     private static InvalidDataException Missing(string name) => new($"The settings have no {name}.");
 }

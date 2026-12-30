@@ -10,7 +10,7 @@ using DotProof.Tools;
 
 // Gate 3 runner: receipts and a verifier.
 //
-// With no command it runs the Gate 3 checks: receipts for the two built-in synthetic models and for every Gate 2 case of
+// With no command it runs the Gate 3 checks: receipts for the three built-in synthetic models and for every Gate 2 case of
 // stories260K are recorded on every CPU path this machine supports and must be identical; each is sealed, written
 // to JSON and read back, and verified by full replay and step by step; and a set of tampered receipts must all be
 // rejected, including false receipts that the trusted key itself signed.
@@ -29,14 +29,17 @@ using DotProof.Tools;
 //          history and process lists would keep)
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
 //          [--seed N] [--no-stop-at-bos | --stop-tokens 0,2] [--path P] [--threads N] [--password-env VAR]
+//          [--activations 8|16]
 //          (the run stops at BOS, or at a Hugging Face model's own stop tokens, unless told otherwise; --stop-tokens
-//          lists the token ids to stop at instead)
+//          lists the token ids to stop at instead; --activations is how many bits each activation is rounded to, by default
+//          16 for a Hugging Face model and 8 for any other)
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
 //          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
 //          trust from the --trust root through sealed key rotations written by the rotate command,
 //          --revocations removes keys a revocation by that root lists, and --links checks the receipts, in the
-//          order given, are chained by those sealed link files)
+//          order given, are chained by those sealed link files; the activation bits are the receipt's own, and --verbose
+//          shows them)
 //   revoke --key FILE --revoke KEYID[,KEYID...] --out FILE [--password-env VAR]
 //          write a revocation, sealed by FILE's key, of the listed key ids (it takes effect for a verifier
 //          that pins that key as a root and passes the file with --revocations)
@@ -48,7 +51,7 @@ using DotProof.Tools;
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
 // --model F --config C --tokenizer T (a Hugging Face Llama: its .safetensors file, config.json and tokenizer.json),
-// or --synthetic (the built-in synthetic model). verify also knows both synthetic models, and with --replay none
+// or --synthetic (the built-in synthetic model). verify also knows all the synthetic models, and with --replay none
 // it needs no model. verify trusts only the key in --trust (and keys a valid rotation chain leads to from it),
 // never the key inside a receipt.
 // Each command accepts only its own options; any other is an error, never skipped (see CommandLine).
@@ -65,7 +68,7 @@ try
             ["--out", "--password-env"],
             []), KeyGen),
         "record" => (new CommandSpec(
-            ["--key", "--out", "--model-dir", "--model", "--config", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env"],
+            ["--key", "--out", "--model-dir", "--model", "--config", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env", "--activations"],
             ["--synthetic", "--no-stop-at-bos"]), RecordCommand),
         "verify" => (new CommandSpec(
             ["--trust", "--model-dir", "--model", "--config", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
@@ -146,6 +149,12 @@ int Conformance()
     Report(Gate3Check.Honest("settings greedy", Gate3Check.SettingsGreedy, Gate3Check.SyntheticSettings, Gate3Check.SettingsGreedyHead, key, Keep("settings greedy")));
     Report(Gate3Check.Honest("settings sampled", Gate3Check.SettingsSampled, Gate3Check.SyntheticSettings, Gate3Check.SettingsSampledHead, key, Keep("settings sampled")));
     Report(Gate3Check.Tampered("settings sampled", Gate3Check.SettingsSampled(supported[^1]), Gate3Check.SyntheticSettings, key));
+
+    Console.WriteLine();
+    Console.WriteLine("== the same synthetic model with 16-bit activations (built in, pinned head hashes)");
+    Report(Gate3Check.Honest("split greedy", Gate3Check.SplitGreedy, Gate3Check.SyntheticSplit, Gate3Check.SplitGreedyHead, key, Keep("split greedy")));
+    Report(Gate3Check.Honest("split sampled", Gate3Check.SplitSampled, Gate3Check.SyntheticSplit, Gate3Check.SplitSampledHead, key, Keep("split sampled")));
+    Report(Gate3Check.Tampered("split sampled", Gate3Check.SplitSampled(supported[^1]), Gate3Check.SyntheticSplit, key));
 
     if (options.Has("--synthetic-only"))
         return Finish(failures);
@@ -235,9 +244,11 @@ int RecordCommand()
     int[] prompt = options.Value("--tokens") is string t
         ? [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
         : loaded.Encode(options.Value("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
-    ReceiptChain chain = Recorder.Record(loaded.Model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
+    ReceiptModel model = loaded.Model.WithActivationBits(options.ActivationBits(loaded.Model.Model.Config.Settings.ActivationBits));
+    ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
         ulong.Parse(options.Value("--seed") ?? "0"), StopTokensOption(loaded.StopTokens), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
+    Console.WriteLine($"{chain.Header.Arithmetic}, {chain.Header.Settings.ActivationBits}-bit activations");
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
     Console.WriteLine(loaded.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => !chain.Header.StopTokens.Contains(x))));
     Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
@@ -323,7 +334,9 @@ int VerifyCommand()
         {
             SealedReceipt receipt = ReceiptFile.Read(File.ReadAllText(file));
             readReceipts.Add(receipt);
-            ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256));
+            ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256))
+                // Replay in the arithmetic the receipt names. An unknown name is refused by the structure check.
+                ?.WithActivationBits(ModelSettings.ActivationBitsOf(receipt.Chain.Header.Arithmetic));
             int[]? spot = steps is null ? null : [.. steps.Select(i => i < 0 ? receipt.Chain.Steps.Count + i : i)];
             result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, spot, PathOption(), int.Parse(options.Value("--threads") ?? "1")));
         }

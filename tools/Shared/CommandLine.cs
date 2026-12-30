@@ -59,6 +59,15 @@ internal sealed class CommandLine
     /// <summary>Whether the flag was given.</summary>
     public bool Has(string flag) => _flags.Contains(flag);
 
+    /// <summary>The value of --activations, 8 or 16, or <paramref name="otherwise"/> if it wasn't given.</summary>
+    public int ActivationBits(int otherwise) => Value("--activations") switch
+    {
+        null => otherwise,
+        "8" => 8,
+        "16" => 16,
+        string other => throw new ArgumentException($"--activations is 8 or 16, not {other}."),
+    };
+
     /// <summary>The option's comma-separated items; empty if it wasn't given, an error if it was given without any.</summary>
     public string[] List(string name)
     {
