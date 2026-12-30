@@ -323,6 +323,14 @@ So the text it writes is about as good, but it isn't the float model token for t
 | 512 | 50 | 62 | 45 | 63 |
 | 1,700 | 28 | 42 | 28 | 49 |
 
+**Verifying.** Seconds for a full check of a receipt, signatures included, when the verifier generated the run again and now that it [replays in batches](#gate-3). Same machine, same receipts, a 3-token prompt. The x64 machine was a Xeon 6975P-C with AVX-512 VNNI and the Arm64 one a Neoverse V3, so these don't compare with the table above.
+
+| Tokens in the receipt | x64, 1 thread | x64, 4 threads | Arm64, 1 thread | Arm64, 4 threads |
+| --- | --- | --- | --- | --- |
+| 64 | 0.78 → 0.41 | 0.76 → 0.38 | 0.58 → 0.38 | 0.53 → 0.30 |
+| 512 | 7.3 → 3.8 | 6.7 → 2.8 | 5.8 → 3.9 | 4.7 → 2.2 |
+| 1,700 | 35 → 19 | 28 → 12 | 31 → 22 | 22 → 10 |
+
 ## Encrypted signing keys
 
 A signing key file can be encrypted under a password instead of stored in plain text (`dotproof-signing-key-encrypted/1`): PBKDF2-HMAC-SHA256 with 600,000 iterations and a random 32-byte salt derives an AES-256 key, and AES-GCM encrypts the two seeds with a random nonce. The salt, iteration count, nonce, tag and key id are in the file; the key id is also the GCM associated data, so editing any of them fails decryption, as does a wrong password, and an absurd iteration count in a tampered file is refused before any derivation. Derived keys and plaintext seeds are zeroed after use. Plain `dotproof-signing-key/1` files still read exactly as before, and a password supplied for one is ignored, so `--password-env` is safe to pass either way. Receipts and manifests are unchanged: the same key seals the same bytes whether its file was encrypted or not. The tests pin an encryption of the fixed Gate 3 key against ciphertext computed with Node's OpenSSL, and check that tampered salt, nonce, ciphertext, tag, key id, KDF name and iteration count are all rejected.
