@@ -252,6 +252,7 @@ public class TimestampTests
                 else c.Response.StatusCode = c.Request.Url!.AbsolutePath == "/broken/digest" ? 500 : 404;
                 c.Response.OutputStream.Write(answer);
                 c.Response.Close();
+                if (c.Request.Url!.AbsolutePath == "/last/digest") return;
             }
         }) { IsBackground = true };
         serving.Start();
@@ -280,9 +281,11 @@ public class TimestampTests
             while (!new BitcoinHeader(header).HasWork(0)) header[76]++;
             Assert.True(TimestampVerifier.Verify(Receipt, read, new Dictionary<uint, BitcoinHeader> { [1234] = new(header) }, 0).Result.Passed);
         }
-        using (var broken = new Calendars([url + "/broken"])) Assert.Throws<IOException>(() => broken.Stamp(hash, log.Add));
+        // No calendar accepts this one. The server's thread also ends with it: stopping an HttpListener that waits for a request
+        // can hang on Windows.
+        using (var broken = new Calendars([url + "/last"])) Assert.Throws<IOException>(() => broken.Stamp(hash, log.Add));
+        Assert.True(serving.Join(TimeSpan.FromSeconds(30)));
         server.Stop();
-        serving.Join();
 
         static byte[] Tail(OtsNode node)
         {
