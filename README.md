@@ -306,7 +306,13 @@ dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerat
 
 So the text it writes is about as good, but it isn't the float model token for token: about one top choice in nine differs, and perplexity rises 7.7%. Nearly all of that comes from rounding each activation row to int8 against its largest value, not from the weights.
 
-Speed on GitHub's four-CPU runners, one thread, short prompt: 55 to 70 tokens a second on x64 with AVX-512 VNNI, depending on the machine, and about 49 on Arm64.
+**Speed.** Tokens generated per second on GitHub's four-CPU runners, on ordinary text, best of two runs. The x64 machine was a Xeon Platinum 8573C with AVX-512 VNNI and the Arm64 one a Neoverse N2; other runners differ.
+
+| Tokens already read | x64, 1 thread | x64, 4 threads | Arm64, 1 thread | Arm64, 4 threads |
+| --- | --- | --- | --- | --- |
+| 16 | 76 | 86 | 62 | 73 |
+| 512 | 50 | 62 | 45 | 63 |
+| 1,700 | 28 | 42 | 28 | 49 |
 
 ## Encrypted signing keys
 
