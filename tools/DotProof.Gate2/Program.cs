@@ -23,7 +23,8 @@ using DotProof.Tools;
 //   --model F --tokenizer T   run any legacy llama2.c model and tokenizer instead (no SHA check, no golden file)
 //   --prompt TEXT --steps N   with --model: the prompt and number of tokens (greedy)
 //   --model F --config C      load a Hugging Face Llama (F is a .safetensors file, C its config.json) and print its shape,
-//                             settings and hashes; running it on text needs its tokenizer, which isn't supported yet
+//                             settings and hashes; add --tokenizer T (its tokenizer.json), --prompt TEXT and --steps N
+//                             to run it on text (greedy)
 CommandLine options;
 try
 {
@@ -40,12 +41,18 @@ if (options.Value("--model") is string anyModel)
 {
     if (options.Value("--config") is string configFile)
     {
-        if (new[] { "--tokenizer", "--prompt", "--steps", "--compare-float" }.FirstOrDefault(o => options.Value(o) is not null) is string extra)
+        string? tokenizerFile = options.Value("--tokenizer");
+        if (options.Value("--compare-float") is not null)
         {
-            Console.Error.WriteLine($"error: {extra} doesn't work with --config, which only loads the model.");
+            Console.Error.WriteLine("error: --compare-float doesn't work with --config.");
             return 2;
         }
-        return LoadSafetensors(anyModel, configFile);
+        if (tokenizerFile is null && new[] { "--prompt", "--steps" }.FirstOrDefault(o => options.Value(o) is not null) is string extra)
+        {
+            Console.Error.WriteLine($"error: with --config, {extra} needs --tokenizer.");
+            return 2;
+        }
+        return RunHuggingFace(anyModel, configFile, tokenizerFile, options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"));
     }
     return RunAny(anyModel, options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
         options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
@@ -255,7 +262,7 @@ static int ArgMax(double[] v)
     return b;
 }
 
-static int LoadSafetensors(string modelFile, string configFile)
+static int RunHuggingFace(string modelFile, string configFile, string? tokenizerFile, string prompt, int steps)
 {
     try
     {
@@ -268,13 +275,41 @@ static int LoadSafetensors(string modelFile, string configFile)
         var sw = Stopwatch.StartNew();
         var model = QuantizedModel.FromSafetensors(file, c);
         Console.WriteLine($"Quantized in {sw.Elapsed.TotalSeconds:F1} s, SHA-256 {model.Sha256()}");
-        return 0;
+        if (tokenizerFile is null) return 0;
+
+        var tok = ByteLevelTokenizer.Parse(File.ReadAllBytes(tokenizerFile), c.VocabSize);
+        int[] promptTokens = tok.Encode(prompt);
+        if (promptTokens.Length == 0) throw new ArgumentException("The prompt is empty, and this tokenizer adds no start token.");
+        (GenerationResult result, int failures) = RunPaths(model, promptTokens, steps, llama.StopTokens);
+        Console.WriteLine($"text: {tok.Decode(result.Tokens)}");
+        return failures == 0 ? 0 : 1;
     }
-    catch (InvalidDataException e)
+    catch (Exception e) when (e is InvalidDataException or ArgumentException)
     {
         Console.Error.WriteLine($"error: {e.Message}");
         return 1;
     }
+}
+
+// Runs a prompt greedily on every path, with the prompt as one batch and one token at a time; all must give the same bits.
+static (GenerationResult Result, int Failures) RunPaths(QuantizedModel model, int[] prompt, int steps, IReadOnlyList<int> stopTokens)
+{
+    Console.WriteLine($"prompt tokens: {string.Join(' ', prompt)}");
+    var failures = 0;
+    GenerationResult? first = null;
+    foreach (IsaPath p in Int8MatMul.SupportedPaths())
+    {
+        foreach (bool batched in new[] { true, false })
+        {
+            GenerationResult r = Generator.Run(new Transformer(model, p), prompt, steps, new Sampler(), stopTokens, batched);
+            first ??= r;
+            bool same = r.Tokens.AsSpan().SequenceEqual(first.Tokens) && r.LogitsSha256 == first.LogitsSha256;
+            if (!same) failures++;
+            Console.WriteLine($"{p,-12} batched={batched,-5} logits {r.LogitsSha256[..16]} {(same ? "same" : "DIFFERENT")}");
+        }
+    }
+    Console.WriteLine($"tokens: {string.Join(' ', first!.Tokens)}");
+    return (first, failures);
 }
 
 static int RunAny(string modelFile, string tokFile, string prompt, int steps, int compare)
@@ -283,21 +318,7 @@ static int RunAny(string modelFile, string tokFile, string prompt, int steps, in
     var model = QuantizedModel.FromCheckpoint(ck);
     var tok = Tokenizer.Parse(File.ReadAllBytes(tokFile), ck.Config.VocabSize);
     int[] prompt0 = tok.Encode(prompt);
-    Console.WriteLine($"prompt tokens: {string.Join(' ', prompt0)}");
-    var failures = 0;
-    GenerationResult? first = null;
-    foreach (IsaPath p in Int8MatMul.SupportedPaths())
-    {
-        foreach (bool batched in new[] { true, false })
-        {
-            GenerationResult r = Generator.Run(new Transformer(model, p), prompt0, steps, new Sampler(), true, batched);
-            first ??= r;
-            bool same = r.Tokens.AsSpan().SequenceEqual(first.Tokens) && r.LogitsSha256 == first.LogitsSha256;
-            if (!same) failures++;
-            Console.WriteLine($"{p,-12} batched={batched,-5} logits {r.LogitsSha256[..16]} {(same ? "same" : "DIFFERENT")}");
-        }
-    }
-    Console.WriteLine($"tokens: {string.Join(' ', first!.Tokens)}");
+    (GenerationResult first, int failures) = RunPaths(model, prompt0, steps, StopTokens.Llama2C);
     Console.WriteLine($"text: {tok.Decode(prompt0[^1], first.Tokens.Where(t => t != Tokenizer.Bos))}");
     if (compare > 0) CompareFloat(ck, model, tok, prompt, compare);
     return failures == 0 ? 0 : 1;
