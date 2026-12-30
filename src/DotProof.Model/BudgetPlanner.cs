@@ -4,7 +4,8 @@ namespace DotProof.Model;
 /// <param name="PromptTokens">Prompt length, including BOS.</param>
 /// <param name="MaxNewTokens">Most tokens to generate (at least 1).</param>
 /// <param name="Sampling">True if a temperature above 0 is used; the sampler then needs two vocabulary-sized buffers.</param>
-public sealed record RunShape(int PromptTokens, int MaxNewTokens, bool Sampling = false);
+/// <param name="MaxThreads">Threads the transformer may use; attention holds its own scores and probabilities for each (see <see cref="Transformer.AttentionThreads"/>).</param>
+public sealed record RunShape(int PromptTokens, int MaxNewTokens, bool Sampling = false, int MaxThreads = 1);
 
 /// <summary>Limits a plan has to keep to.</summary>
 /// <param name="MemoryBytes">Most bytes of weights and buffers to hold at once (see <see cref="MemoryUse"/> for what counts).</param>
@@ -83,6 +84,7 @@ public static class BudgetPlanner
         if (c.Problem() is string problem) throw new ArgumentException($"The config can't be run: {problem}.", nameof(c));
         ArgumentOutOfRangeException.ThrowIfLessThan(run.PromptTokens, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxNewTokens, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxThreads, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(budget.MemoryBytes);
 
         int p = run.PromptTokens;
@@ -147,7 +149,7 @@ public static class BudgetPlanner
             LayerBuffer: residentLayers < c.Layers ? layer : 0,
             TileBuffer: TileLayout.LargestTile(c, tileBytes),
             KeyValueCache: 2L * 4 * c.Layers * positions * kv,
-            Activations: 4 * m * (5 * dim + 2 * kv + 2 * hid) + 2L * 4 * positions,
+            Activations: 4 * m * (5 * dim + 2 * kv + 2 * hid) + 2L * 4 * positions * Transformer.AttentionThreads(c, run.MaxThreads),
             // The multiply's scratch: int8 inputs (rows × widest input), int64 row maxima, int32 outputs (rows × widest output, or the vocabulary for the classifier).
             Scratch: m * widest + 8L * m + 4 * Math.Max(m * widest, vocab),
             Logits: 4 * vocab,

@@ -105,8 +105,8 @@ One small model end to end: [stories260K](https://huggingface.co/karpathy/tinyll
 | Load | llama2.c's legacy float32 checkpoint (version 0); the RoPE tables in the file are skipped and computed by Gate 1 |
 | Weights | int8 per output row: q = round(127 · w / max\|w\|), half away from zero, and a scale max\|w\| / 127 kept as an int64 with 48 fraction bits, all computed exactly from the float bits. Norm gains become Q16.16 |
 | Activations | Q16.16. Before each matrix multiply, every row is quantized to int8 against its own max\|x\|, so batching rows never changes a result |
-| Matrix multiply | `Int8MatMul` on the chosen path; the int32 sums are rescaled with one 128-bit multiply and a rounded division |
-| Attention | exact 128-bit q·k, scaled by 1/sqrt(head size), Gate 1 softmax, exact 128-bit sum of p·v |
+| Matrix multiply | `Int8MatMul` on the chosen path; each int32 sum is rescaled with one 64 × 64-bit multiply and a rounded division |
+| Attention | exact q·k, scaled by 1/sqrt(head size), Gate 1 softmax, exact sum of p·v; both sums on the chosen path (see [Attention](#attention)) |
 | Other | Gate 1 RMSNorm, RoPE, SiLU · gate, saturating residual adds. ε, the rotary base and the pair layout are [model settings](#model-settings-and-stop-tokens); llama2.c models use 1e-5, 10000 and interleaved pairs |
 | Tokenizer | llama2.c's byte-pair encoding and decoding, with merge scores compared through integer keys made from their float bits |
 | Sampling | greedy (lowest token id on a tie), or temperature sampling: Gate 1 softmax and llama2.c's xorshift generator, all in integers |
@@ -121,6 +121,16 @@ dotnet run -c Release --project tools/DotProof.Gate2 -- --model other.bin --toke
 ```
 
 `tools/DotProof.Gate2.Wasm` builds the same runner for WebAssembly, as for Gate 0. It can't download, so pass the files in with `-in`.
+
+### Attention
+
+Attention's work grows with the text, so at long context it is most of a run. `Attention` computes its two sums, q·k for each position and Σ p·v, on the same paths as `Int8MatMul`, and gives the same bits on each. Scalar is the reference, plain loops over 128-bit sums. The vector paths multiply int32 pairs into int64 lanes (`vpmuldq`, `smlal` or `i64x2.extmul`), at 256 bits for Avx2 and AvxVnni, 512 for Avx512Vnni and 128 for the others.
+
+- **q·k.** Products of Q16.16 values can overflow a 64-bit sum, though only for activations far larger than a model produces. The vector loop tracks the largest key it reads, and if that bound allows an overflow it computes the scores again with each key split into 16-bit halves, which can't overflow.
+- **p·v.** Softmax's weights add up to about 1, so this sum always fits in 64 bits, at any context length.
+- **Threads.** Heads don't depend on each other, so `maxThreads` also splits attention by head, and a prompt batch by rows as well. Each thread holds its own scores and weights (8 bytes per position), which the planner counts.
+
+The tests compare every path with Scalar at every width up to 40, on values up to the int32 limits, on sums at ±2^63, on one head of 131,070 elements and on 2^20 positions. The WebAssembly jobs run the same comparison through the Gate 0 runner's `--sweep`.
 
 ## Gate 3
 
@@ -169,7 +179,7 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 **Manifests.** A manifest (`dotproof-manifest/1`, or `/2` for a model with [its own settings or stop tokens](#model-settings-and-stop-tokens)) lists the model config, the tile size, the checkpoint, tokenizer and integer-model hashes, and every tensor's shape and tile ids in order. It is sealed exactly like a receipt, with both ML-DSA-65 and Ed25519 and the same keys, but over its own tag (`dotproof/manifest/1/seal`) and ML-DSA context (`dotproof-manifest/1`), so a receipt seal can never pass as a manifest seal or the other way round. Verifying a manifest checks the trusted key, both signatures and that the layout is the one DotProof writes for that config; given a tile store it also reads every tile and checks the integer-model hash. Receipt files are unchanged from Gate 3: a receipt recorded from tiles is byte-identical to one recorded from the checkpoint, and the verifier can replay it from tiles.
 
-**Planner.** Given a manifest, a run (prompt length, tokens to generate, sampling or not) and a budget (bytes and, optionally, multiply-adds), the planner keeps as many layers in memory as fit, then batches as many prompt tokens per forward pass as fit, and sizes the key/value cache to the positions the run can actually reach. Layers that don't fit are streamed through one layer-sized buffer. It predicts exactly the bytes held, the multiply-adds done and the bytes read from the store, and the tests check those numbers against what the run really allocates and reads. If nothing fits it says how much memory the smallest plan needs; with a compute limit it says how many tokens fit. Every plan gives the same bits. The planner also picks spot-check steps for a verifier: random steps (from the verifier's own seed) until a compute budget is used up.
+**Planner.** Given a manifest, a run (prompt length, tokens to generate, sampling or not, threads) and a budget (bytes and, optionally, multiply-adds), the planner keeps as many layers in memory as fit, then batches as many prompt tokens per forward pass as fit, and sizes the key/value cache to the positions the run can actually reach. Layers that don't fit are streamed through one layer-sized buffer. It predicts exactly the bytes held, the multiply-adds done and the bytes read from the store, and the tests check those numbers against what the run really allocates and reads. If nothing fits it says how much memory the smallest plan needs; with a compute limit it says how many tokens fit. Every plan gives the same bits. The planner also picks spot-check steps for a verifier: random steps (from the verifier's own seed) until a compute budget is used up.
 
 **Cache.** A `CachingTileStore` wraps any store with a byte-bounded in-memory LRU cache: a tile read through it — the pass that hashes the integer model, each streamed layer load, a later receipt checked in the same process — is served from memory instead of the store, and the least recently used tile is evicted first. The planner's predicted reads are unchanged, because the `TileReader` still counts every tile it is handed, cache hits included; the cache reports how many tiles and bytes it actually fetched underneath. The Gate 4 runner's `--tile-cache BYTES` turns it on for `record`, `verify` and `verify-manifest`, sharing one cache across every receipt an invocation checks. A tile larger than the cache, or larger than the caller's buffer, is never cached, and a missing tile is never counted or cached. A cached tile is still checked against its manifest id by the `TileReader` on every use, so a cache cannot change the bits either; the tests check that two runs through one cache give the pinned receipt head while the second reads nothing from the underlying store.
 
@@ -296,7 +306,13 @@ dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerat
 
 So the text it writes is about as good, but it isn't the float model token for token: about one top choice in nine differs, and perplexity rises 7.7%. Nearly all of that comes from rounding each activation row to int8 against its largest value, not from the weights.
 
-Speed on GitHub's four-CPU runners, one thread, short prompt: 55 to 70 tokens a second on x64 with AVX-512 VNNI, depending on the machine, and about 49 on Arm64.
+**Speed.** Tokens generated per second on GitHub's four-CPU runners, on ordinary text, best of two runs. The x64 machine was a Xeon Platinum 8573C with AVX-512 VNNI and the Arm64 one a Neoverse N2; other runners differ.
+
+| Tokens already read | x64, 1 thread | x64, 4 threads | Arm64, 1 thread | Arm64, 4 threads |
+| --- | --- | --- | --- | --- |
+| 16 | 76 | 86 | 62 | 73 |
+| 512 | 50 | 62 | 45 | 63 |
+| 1,700 | 28 | 42 | 28 | 49 |
 
 ## Encrypted signing keys
 
