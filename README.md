@@ -271,7 +271,7 @@ string text = tokenizer.Decode(prompt);          // special tokens are left out 
 
 Receipts record token ids, not text, so the tokenizer decides what a prompt means but can't make a true receipt fail.
 
-The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from Hugging Face's library (`byte-level-cases.py` makes them), for a small tokenizer in SmolLM2's format. SmolLM2's own `tokenizer.json` is used by the [SmolLM2-135M](#smollm2-135m) runner.
+The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from Hugging Face's library (`byte-level-cases.py` makes them), for a small tokenizer in SmolLM2's format. With SmolLM2's own `tokenizer.json`, 38,843 texts (a million tokens, 42,788 different ids) gave the same ids as Hugging Face's library in a one-time check.
 
 ## SmolLM2-135M
 
@@ -285,7 +285,7 @@ dotnet run -c Release --project tools/DotProof.SmolLM2 -- --accuracy tests/DotPr
 dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerate the golden file
 ```
 
-**Accuracy.** The second command feeds the same text to the integer model and to the original float weights in double precision, and asks each for the next token after every token. The text is six short pieces written for this test: two essays, a story, instructions, Python code and arithmetic, 1,779 predictions in all.
+**Accuracy.** The second command feeds the same text to the integer model and to the original float weights in double precision, and asks each for the next token after every token. Hugging Face's transformers gives the same loss for the float weights to four decimals on every piece. The text is six short pieces written for this test: two essays, a story, instructions, Python code and arithmetic, 1,779 predictions in all.
 
 | | Float weights | Only the weights rounded to int8 | DotProof (weights and activations) |
 | --- | --- | --- | --- |
@@ -296,7 +296,7 @@ dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerat
 
 So the text it writes is about as good, but it isn't the float model token for token: about one top choice in nine differs, and perplexity rises 7.7%. Nearly all of that comes from rounding each activation row to int8 against its largest value, not from the weights.
 
-Speed on GitHub's four-CPU runners, one thread, short prompt: about 70 tokens a second on x64 with AVX-512 VNNI and 49 on Arm64.
+Speed on GitHub's four-CPU runners, one thread, short prompt: 55 to 70 tokens a second on x64 with AVX-512 VNNI, depending on the machine, and about 49 on Arm64.
 
 ## Encrypted signing keys
 

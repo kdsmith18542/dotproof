@@ -53,18 +53,6 @@ SmolLM2Golden Result(ReceiptChain chain)
 }
 static string Json(SmolLM2Golden g) => JsonSerializer.Serialize(g, new JsonSerializerOptions { WriteIndented = true });
 
-if (Environment.GetEnvironmentVariable("DUMP_IDS") is string dump)
-{
-    var ids = new Dictionary<string, int[]?>();
-    foreach (string t in JsonSerializer.Deserialize<string[]>(File.ReadAllText(dump))!)
-    {
-        try { ids[t] = loaded.Tokenizer.Encode(t); }
-        catch (InvalidDataException) { ids[t] = null; }
-        catch (ArgumentException) { ids[t] = null; }
-    }
-    File.WriteAllText(dump + ".ids", JsonSerializer.Serialize(ids));
-    return 0;
-}
 if (options.Has("--golden"))
 {
     Console.WriteLine(Json(Result(Record(IsaPath.Scalar))));
