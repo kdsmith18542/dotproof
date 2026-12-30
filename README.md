@@ -16,12 +16,14 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [SmolLM2's tokenizer](#hugging-face-tokenizer), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
 
 Not built yet:
 
 - the F# contract compiler
-- Hugging Face tokenizers, so a model loaded from safetensors can't run on text yet; stories260K is the only trained model the tests and CI run
+- Hugging Face tokenizers other than SmolLM2's kind
+- a trained Hugging Face model in the tests and CI; stories260K is still the only trained model they run
+- recording receipts for a Hugging Face model from the runners; the library can
 - checkpoints split over several safetensors files, and formats other than safetensors and llama2.c's legacy float32 one
 - a network tile store and prefetching
 - timestamps in receipts, and any way to fetch, date or expire a revocation list
@@ -236,13 +238,33 @@ QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);   // 
 - **Broken files.** The header must be strict JSON of at most 100 MB with no repeated name, each tensor's size must match its shape, and the tensors must cover the rest of the file exactly, with no gap, overlap or leftover. NaN and infinity are refused.
 - **Other models.** The file must hold exactly the tensors the config describes. A config that asks for something DotProof doesn't compute is refused, not approximated: another model type or activation, biases, scaled rotary embeddings, a head size other than dim / heads, or quantized weights.
 
-The Gate 2 runner can load such a model and print its shape, settings and hashes. Running it on text needs its tokenizer, which isn't supported yet.
+The Gate 2 runner loads such a model and prints its shape, settings and hashes. Given the model's `tokenizer.json` as well, it runs a prompt on every supported path and checks they agree.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json --tokenizer tokenizer.json --prompt "Gravity is" --steps 64
 ```
 
 The tests and the Gate 2 runner load the synthetic model with its own settings from safetensors files and check it against the pinned hashes, on every machine CI has.
+
+## Hugging Face tokenizer
+
+`ByteLevelTokenizer` reads the `tokenizer.json` that comes with SmolLM2 and gives the token ids Hugging Face's own tokenizers library gives.
+
+```csharp
+ByteLevelTokenizer tokenizer = ByteLevelTokenizer.Parse(File.ReadAllBytes("tokenizer.json"), llama.Config.VocabSize);
+int[] prompt = tokenizer.Encode("Gravity is");   // no start token is added, as in Hugging Face's library
+string text = tokenizer.Decode(prompt);          // special tokens are left out unless asked for
+```
+
+- **Rules.** Special tokens written in the text become their own ids, each digit stands alone, GPT-2's pattern splits the rest, and each piece is merged from its UTF-8 bytes in the order the file lists. Text from someone you don't trust can therefore contain special tokens, as it can with Hugging Face's library.
+- **Characters without a token.** SmolLM2's vocabulary has no token for six control characters (U+0004, U+0006, U+0013, U+0014, U+0016, U+001D) or for anything in planes 4 to 11, which Unicode hasn't assigned. Hugging Face's library drops them silently; DotProof refuses the text, so a prompt is never shortened unnoticed.
+- **Unicode.** .NET 11 sorts every character into letter, number, space or other exactly as tokenizers 0.22.1 does, and a test pins that. Library versions differ among themselves on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
+- **Other tokenizers.** A file that is broken, or that asks for anything else (a normalizer, another way of splitting, dropout, an unknown token), is refused, because it would give other ids.
+
+Receipts record token ids, not text, so the tokenizer decides what a prompt means but can't make a true receipt fail.
+
+The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from Hugging Face's library (`byte-level-cases.py` makes them), for a small tokenizer in SmolLM2's format. SmolLM2's own `tokenizer.json` is not in the tests yet.
 
 ## Encrypted signing keys
 
