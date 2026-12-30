@@ -16,14 +16,13 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [SmolLM2's tokenizer](#hugging-face-tokenizer), [SmolLM2-135M end to end](#smollm2-135m), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [16-bit activations](#16-bit-activations), [SmolLM2's tokenizer](#hugging-face-tokenizer), [SmolLM2-135M end to end](#smollm2-135m), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
 
 Not built yet:
 
 - the F# contract compiler
 - Hugging Face tokenizers other than SmolLM2's kind
 - tiles and manifests for a Hugging Face model from the Gate 4 runner; the Gate 3 runner records and verifies its receipts
-- activations finer than int8, which cost SmolLM2-135M [some accuracy](#smollm2-135m)
 - checkpoints split over several safetensors files, and formats other than safetensors and llama2.c's legacy float32 one
 - a network tile store and prefetching
 - timestamps in receipts, and any way to fetch, date or expire a revocation list
@@ -104,7 +103,7 @@ One small model end to end: [stories260K](https://huggingface.co/karpathy/tinyll
 | --- | --- |
 | Load | llama2.c's legacy float32 checkpoint (version 0); the RoPE tables in the file are skipped and computed by Gate 1 |
 | Weights | int8 per output row: q = round(127 · w / max\|w\|), half away from zero, and a scale max\|w\| / 127 kept as an int64 with 48 fraction bits, all computed exactly from the float bits. Norm gains become Q16.16 |
-| Activations | Q16.16. Before each matrix multiply, every row is quantized to int8 against its own max\|x\|, so batching rows never changes a result |
+| Activations | Q16.16. Before each matrix multiply, every row is quantized to int8 against its own max\|x\|, so batching rows never changes a result. Models with [16-bit activations](#16-bit-activations) round each row more finely |
 | Matrix multiply | `Int8MatMul` on the chosen path; each int32 sum is rescaled with one 64 × 64-bit multiply and a rounded division |
 | Attention | exact q·k, scaled by 1/sqrt(head size), Gate 1 softmax, exact sum of p·v; both sums on the chosen path (see [Attention](#attention)) |
 | Other | Gate 1 RMSNorm, RoPE, SiLU · gate, saturating residual adds. ε, the rotary base and the pair layout are [model settings](#model-settings-and-stop-tokens); llama2.c models use 1e-5, 10000 and interleaved pairs |
@@ -122,6 +121,20 @@ dotnet run -c Release --project tools/DotProof.Gate2 -- --model other.bin --toke
 
 `tools/DotProof.Gate2.Wasm` builds the same runner for WebAssembly, as for Gate 0. It can't download, so pass the files in with `-in`.
 
+### 16-bit activations
+
+Rounding each activation row to int8 costs far more accuracy than rounding the weights does. `dotproof-int/3` rounds activations to 16 bits instead and keeps everything else: the same int8 weights, the same int8 multiply on every path, the same fixed-point steps.
+
+1. **Round.** x (Q16.16) becomes X = round(x / 2^s), half up, with the smallest s from 0 that keeps \|X\| at most 32,639 across the row. A row with every value under 0.498 isn't rounded at all; in any other the largest \|X\| is at least 16,320, where int8 has 127.
+2. **Split.** X = 256 · high + low exactly, with both halves in int8. 32,639 is 127 · 256 + 127, the largest value that leaves both halves at most 127.
+3. **Multiply.** The two halves are two neighbouring rows of one int8 multiply, so the weights are read once for both. acc = 256 · Σ w · high + Σ w · low is exactly Σ w · X.
+4. **Rescale.** y = acc · 2^s · scale, rounded half up to Q16.16 and clamped to int32.
+
+- **Exact for any input.** Each half is an ordinary int8 row, so its sums fit in int32 up to the same K of 131,071. acc is below 2^40 and acc · scale below 2^103, inside the 128 bits it is computed in. The tests compare every path with big-integer arithmetic, including the widest row at the largest values.
+- **Speed.** It does twice the multiply-adds in the matrices. Because the step is a power of two, it needs none of the 8-bit form's divisions, which wins most of that time back on CPUs with int8 dot products; see [SmolLM2-135M](#smollm2-135m) for timings. The planner counts the extra work and buffers.
+- **Who uses it.** Hugging Face models, unless told otherwise; llama2.c models keep 8 bits, so nothing about them changes. `--activations 8` or `16` picks either one in the Gate 2 runner (with `--model`), Gate 3's `record`, Gate 4's `tiles` and the SmolLM2 runner. In the library it is an argument of `HuggingFaceLlama.ParseConfig`, or `QuantizedModel.WithActivationBits`.
+- **Receipts.** The arithmetic's name says which rounding a run used, and the model hash starts with that name, so [neither can pass as the other](#model-settings-and-stop-tokens). Gate 3's `verify` replays each receipt in the arithmetic it names; `--verbose` shows it.
+
 ### Attention
 
 Attention's work grows with the text, so at long context it is most of a run. `Attention` computes its two sums, q·k for each position and Σ p·v, on the same paths as `Int8MatMul`, and gives the same bits on each. Scalar is the reference, plain loops over 128-bit sums. The vector paths multiply int32 pairs into int64 lanes (`vpmuldq`, `smlal` or `i64x2.extmul`), at 256 bits for Avx2 and AvxVnni, 512 for Avx512Vnni and 128 for the others.
@@ -138,7 +151,7 @@ Receipts and a verifier, in `src/DotProof.Receipts`. A receipt records one gener
 
 | Record | What it holds |
 | --- | --- |
-| Header | the arithmetic version (`dotproof-int/1`, or `dotproof-int/2` with the model's settings), SHA-256 of the checkpoint, the tokenizer and the integer model built from it, temperature (Q16.16), seed, the tokens that stop the run (BOS for a llama2.c model), the token limit and the prompt tokens |
+| Header | the arithmetic version (`dotproof-int/1`, or `dotproof-int/2` or `/3` with the model's settings), SHA-256 of the checkpoint, the tokenizer and the integer model built from it, temperature (Q16.16), seed, the tokens that stop the run (BOS for a llama2.c model), the token limit and the prompt tokens |
 | Step (one per generated token) | the previous record's hash, step index, position, input token, SHA-256 of that step's logits (int32, as Gate 2 hashes them) and the token picked |
 | End | the previous record's hash, the step count and why the run stopped: a stop token, the token limit or a full context |
 
@@ -163,11 +176,11 @@ Signatures alone show who vouched for a run; only replay shows the run is true. 
 - **Sampling and stopping are checked too.** The sampler starts from the receipt's seed and draws once per step, as in the run. The structure check has already made sure that the run stops where the receipt says and why: no earlier stop token, within the token limit and the context.
 - **Same bits, little memory.** Batching never changes a bit. Logits are computed one position at a time, so a replay holds one row of them, as a run does. Its smallest memory budget is the same as the run's.
 
-The tests falsify every step of four runs in three ways (the token, the logits hash, and the token with all later steps recomputed from it) and compare each verdict and message with those of a verifier that generates the run again.
+The tests falsify every step of five runs in three ways (the token, the logits hash, and the token with all later steps recomputed from it) and compare each verdict and message with those of a verifier that generates the run again.
 
 **What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain by themselves, though sealed link statements can chain them (see Receipt links). Budget plans and manifests are Gate 4.
 
-The Gate 3 runner records receipts for two synthetic models (one with its own settings and stop tokens) and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 40 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
+The Gate 3 runner records receipts for three synthetic models (one with its own settings and stop tokens, and that one again with 16-bit activations) and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 44 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate3 -- --check tests/DotProof.Kernels.Tests/gate3-golden.json   # model from the Gate 2 runner's --fetch
@@ -196,7 +209,7 @@ Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer
 
 **What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. The in-memory cache (above) can save re-reading streamed layers from the underlying store within a process, but when two or more layers are streamed, each is still loaded into the layer buffer on every forward pass.
 
-The Gate 4 runner tiles both synthetic models and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs and replays every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 29 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and three other runners verify them all against tiles they build themselves.
+The Gate 4 runner tiles the three synthetic models and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs and replays every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 31 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and three other runners verify them all against tiles they build themselves.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate4 -- --check tests/DotProof.Kernels.Tests/gate4-golden.json   # model from the Gate 2 runner's --fetch
@@ -224,17 +237,18 @@ Some settings change what a model computes but show up in none of its tensors. T
 | RMSNorm ε | 42950 / 2^32 (1e-5) | 42950 / 2^32 (1e-5) |
 | Stop tokens | 1 (BOS) | 0 |
 
-There are two versions of each format, and which one applies follows from the model and the run:
+There are two versions of the receipt and manifest formats and of the model hash, and which one applies follows from the model and the run:
 
 | | Version 1 | Version 2 |
 | --- | --- | --- |
-| Arithmetic and model hash | `dotproof-int/1`: llama2.c's settings, which the name stands for | `dotproof-int/2`: any other settings, hashed with the weights |
+| Arithmetic and model hash | `dotproof-int/1`: llama2.c's settings, which the name stands for | `dotproof-int/2`: any other settings, hashed with the weights. `dotproof-int/3`: [16-bit activations](#16-bit-activations) with any settings, hashed the same way |
 | Receipt | `dotproof-receipt/1`: `dotproof-int/1`, stopping at BOS or at no token | `dotproof-receipt/2`: any other run; the header lists the settings and the stop tokens |
 | Manifest | `dotproof-manifest/1`: `dotproof-int/1`, stopping at BOS | `dotproof-manifest/2`: any other model; adds the settings, head size and stop tokens |
 
-Version 1 is unchanged, so every existing hash, receipt and manifest stays valid, and llama2.c models still get version 1. The arithmetic itself is the same in both. A model or run fits exactly one version, and a file that claims the other is rejected. The version is part of the tag on every hashed record and at the start of the model hash, so a hash or seal for one never fits the other. Verifiers built before version 2 reject its files.
+Version 1 is unchanged, so every existing hash, receipt and manifest stays valid, and llama2.c models still get version 1. The arithmetic itself is the same in `dotproof-int/1` and `/2`; `/3` differs in how it rounds activations. A model or run fits exactly one version and one name, and a file that claims another is rejected. The version is part of the tag on every hashed record and at the start of the model hash, so a hash or seal for one never fits the other. Verifiers built before version 2 reject its files, and those built before `dotproof-int/3` reject receipts and manifests that name it.
 
-- **Model hash.** `dotproof-int/2` hashes the ASCII bytes `dotproof-int/2`, the same eight int32 sizes as version 1, then the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0) as int32 and ε in Q32.32 as int64, then the tensors as before. All are little-endian.
+- **Model hash.** `dotproof-int/2` hashes the ASCII bytes `dotproof-int/2`, the same eight int32 sizes as version 1, then the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0) as int32 and ε in Q32.32 as int64, then the tensors as before. All are little-endian. `dotproof-int/3` is the same with its own name in front, so the same weights have a different hash in each arithmetic.
+- **Activation bits.** The name stands for them, so no file lists them separately and nothing can contradict it. The weights are the same integers either way, and so are the tiles.
 - **Stop tokens.** A list of token ids in ascending order without repeats, or empty. They don't affect the logits, so they are not in the model hash. The receipt records the list the run used and gives `stop_token` as the reason when it stopped at one; the manifest records the model's own list, which `record` uses unless told otherwise.
 - **Kept for later models.** The head size must be dim / heads and `qk_norm` must be false for now. They are in the formats because Qwen3 needs both, so supporting it won't need a third version.
 
@@ -253,7 +267,7 @@ QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);   // 
 ```
 
 - **Memory.** Only the header is read at first, then about a megabyte of weights at a time, so the file can be larger than 2 GB or than memory. The int8 model does have to fit.
-- **Same bits.** A model has the same integer hash whichever format its weights come from. BF16 widens to float32 exactly, and everything after that is the arithmetic of [Gate 2](#gate-2). Hugging Face files use half-split rotary pairs, so these models are always `dotproof-int/2`.
+- **Same bits.** A model has the same integer hash whichever format its weights come from. BF16 widens to float32 exactly, and everything after that is the arithmetic of [Gate 2](#gate-2). Hugging Face files use half-split rotary pairs, so these models are never `dotproof-int/1`: they are `dotproof-int/3`, or `dotproof-int/2` with `--activations 8`.
 - **Broken files.** The header must be strict JSON of at most 100 MB with no repeated name, each tensor's size must match its shape, and the tensors must cover the rest of the file exactly, with no gap, overlap or leftover. NaN and infinity are refused.
 - **Other models.** The file must hold exactly the tensors the config describes. A config that asks for something DotProof doesn't compute is refused, not approximated: another model type or activation, biases, scaled rotary embeddings, a head size other than dim / heads, or quantized weights.
 
@@ -296,40 +310,43 @@ The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from
 
 The first general-purpose model DotProof runs: [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) (Apache 2.0), a 135M-parameter Llama (dim 576, 30 layers, 9 heads with 3 KV heads, 49,152-token vocabulary). `tools/DotProof.SmolLM2` downloads its three files (270 MB) from one pinned revision and checks each by SHA-256.
 
-`tests/DotProof.Kernels.Tests/smollm2-golden.json` pins one greedy run, 64 tokens after "Gravity is": the integer model's hash, the tokens and the head of the receipt, which covers every step's logits. CI runs it on x64 and Arm64 Linux, on every path each has. All give the same receipt, which is then sealed with a throwaway key, verified by full replay and kept as a build artifact. The other jobs, WebAssembly included, stay on stories260K.
+It runs with [16-bit activations](#16-bit-activations) unless told otherwise. `tests/DotProof.Kernels.Tests/smollm2-int3-golden.json` pins one greedy run, 64 tokens after "Gravity is": the integer model's hash, the tokens and the head of the receipt, which covers every step's logits. `smollm2-golden.json` pins the same run with 8-bit activations (`dotproof-int/2`), as it was before 16-bit ones existed. CI runs both on x64 and Arm64 Linux, on every path each has. All give the same receipts, each of which is then sealed with a throwaway key, verified by full replay and kept as a build artifact. The other jobs, WebAssembly included, stay on stories260K.
 
 ```sh
-dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --check tests/DotProof.Kernels.Tests/smollm2-golden.json
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --check tests/DotProof.Kernels.Tests/smollm2-int3-golden.json
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --activations 8 --check tests/DotProof.Kernels.Tests/smollm2-golden.json
 dotnet run -c Release --project tools/DotProof.SmolLM2 -- --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt --weights-only
-dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerate the golden file
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerate the golden file (add --activations 8 for the other one)
 ```
 
-**Accuracy.** The second command feeds the same text to the integer model and to the original float weights in double precision, and asks each for the next token after every token. Hugging Face's transformers gives the same loss for the float weights to four decimals on every piece. The text is six short pieces written for this test: two essays, a story, instructions, Python code and arithmetic, 1,779 predictions in all.
+**Accuracy.** The third command feeds the same text to both integer models and to the original float weights in double precision, and asks each for the next token after every token. Hugging Face's transformers gives the same loss for the float weights to four decimals on every piece. The text is six short pieces written for this test: two essays, a story, instructions, Python code and arithmetic, 1,779 predictions in all.
 
-| | Float weights | Only the weights rounded to int8 | DotProof (weights and activations) |
-| --- | --- | --- | --- |
-| Same top token as the float model | | 96.7% | 88.8% |
-| Loss per token, nats | 2.2950 | 2.3011 | 2.3695 |
-| Perplexity | 9.92 | 9.99 | 10.69 |
-| Next token right | 867 | not counted | 863 |
+| | Float weights | Only the weights rounded to int8 | DotProof, 16-bit activations (default) | DotProof, 8-bit activations |
+| --- | --- | --- | --- | --- |
+| Same top token as the float model | | 96.7% | 96.7% | 88.8% |
+| Loss per token, nats | 2.2950 | 2.3011 | 2.3013 | 2.3695 |
+| Perplexity | 9.92 | 9.99 | 9.99 | 10.69 |
+| Next token right | 867 | 862 | 863 | 863 |
 
-So the text it writes is about as good, but it isn't the float model token for token: about one top choice in nine differs, and perplexity rises 7.7%. Nearly all of that comes from rounding each activation row to int8 against its largest value, not from the weights.
+With 16-bit activations about one top choice in thirty differs from the float model, instead of one in nine, and perplexity rises 0.6% instead of 7.7%. What is left comes from rounding the weights to int8. Neither rounding much changes how often the model gets the text's next token right.
 
-**Speed.** Tokens generated per second on GitHub's four-CPU runners, on ordinary text, best of two runs. The x64 machine was a Xeon Platinum 8573C with AVX-512 VNNI and the Arm64 one a Neoverse N2; other runners differ.
+**Speed.** Tokens generated per second on GitHub's four-CPU runners, 8-bit → 16-bit activations, on ordinary text, best of two runs. The x64 machine was a Xeon 6975P-C with AVX-512 VNNI and the Arm64 one a Neoverse V3; other runners differ.
 
 | Tokens already read | x64, 1 thread | x64, 4 threads | Arm64, 1 thread | Arm64, 4 threads |
 | --- | --- | --- | --- | --- |
-| 16 | 76 | 86 | 62 | 73 |
-| 512 | 50 | 62 | 45 | 63 |
-| 1,700 | 28 | 42 | 28 | 49 |
+| 16 | 89 → 81 | 105 → 108 | 124 → 123 | 142 → 140 |
+| 512 | 59 → 57 | 76 → 72 | 75 → 72 | 109 → 103 |
+| 1,700 | 35 → 35 | 51 → 51 | 39 → 38 | 69 → 68 |
 
-**Verifying.** Seconds for a full check of a receipt, signatures included, when the verifier generated the run again and now that it [replays in batches](#gate-3). Same machine, same receipts, a 3-token prompt. The x64 machine was a Xeon 6975P-C with AVX-512 VNNI and the Arm64 one a Neoverse V3, so these don't compare with the table above.
+CPUs without int8 dot products lose more, older Arm64 ones most: 57 → 53 with Avx2 and 91 → 61 with AdvSimd (1 thread, 16 tokens read). 16-bit activations also need more scratch memory, about 1 MB for batches of 128 tokens.
+
+**Verifying.** Seconds for a full check of a receipt, signatures included, [replayed in batches](#gate-3), 8-bit → 16-bit activations. Same machines, a 3-token prompt.
 
 | Tokens in the receipt | x64, 1 thread | x64, 4 threads | Arm64, 1 thread | Arm64, 4 threads |
 | --- | --- | --- | --- | --- |
-| 64 | 0.78 → 0.41 | 0.76 → 0.38 | 0.58 → 0.38 | 0.53 → 0.30 |
-| 512 | 7.3 → 3.8 | 6.7 → 2.8 | 5.8 → 3.9 | 4.7 → 2.2 |
-| 1,700 | 35 → 19 | 28 → 12 | 31 → 22 | 22 → 10 |
+| 64 | 0.39 → 0.38 | 0.34 → 0.29 | 0.37 → 0.41 | 0.25 → 0.21 |
+| 512 | 3.7 → 3.6 | 2.8 → 2.5 | 3.9 → 4.2 | 2.2 → 1.9 |
+| 1,700 | 18 → 18 | 12 → 11 | 22 → 23 | 9.9 → 9.0 |
 
 ## Encrypted signing keys
 

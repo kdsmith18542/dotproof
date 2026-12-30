@@ -110,6 +110,24 @@ public static class SyntheticSettingsCheck
 }
 
 /// <summary>
+/// <see cref="SyntheticSettingsCheck"/>'s weights and settings with 16-bit activations, so it runs as "dotproof-int/3". Its
+/// results are pinned and checked wherever the other two models' are.
+/// </summary>
+public static class SyntheticSplitCheck
+{
+    public const string QuantizedSha256 = "bcc5958feb17a210747f57ab592aedc3edffe1964b00c8c145235d2653dc7926";
+    public const string GreedyLogitsSha256 = "accc6ee48a4cf19cc5bbde3fe872902480a790828edf4f2a58444d699ab4e3e5";
+
+    private static readonly Lazy<QuantizedModel> Loaded = new(() => SyntheticSettingsCheck.Model.WithActivationBits(16));
+
+    public static QuantizedModel Model => Loaded.Value;
+
+    /// <summary>The greedy run without stop tokens.</summary>
+    public static GenerationResult Greedy(Kernels.IsaPath path, int maxThreads = 1, bool batchedPrefill = true) =>
+        Generator.Run(new Transformer(Model, path, maxThreads), SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps, new Sampler(), [], batchedPrefill);
+}
+
+/// <summary>
 /// The synthetic model's pinned results. The xunit tests and the Gate 2 runner (also on WebAssembly, where the
 /// tests don't run) both check them, so every machine must quantize and run the synthetic model to the same bits.
 /// </summary>

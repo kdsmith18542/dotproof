@@ -30,9 +30,10 @@ public static class SmolLM2
     }
 
     /// <summary>Loads the model from <paramref name="dir"/>, failing if any file's SHA-256 differs from the pinned one.</summary>
-    public static Loaded Load(string dir)
+    /// <param name="activationBits">16 or 8; see <see cref="ModelSettings.ActivationBits"/>.</param>
+    public static Loaded Load(string dir, int activationBits = HuggingFaceLlama.DefaultActivationBits)
     {
-        HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(Gate2.ReadPinned(Path.Combine(dir, ConfigFile), ConfigSha256));
+        HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(Gate2.ReadPinned(Path.Combine(dir, ConfigFile), ConfigSha256), activationBits);
         var tokenizer = ByteLevelTokenizer.Parse(Gate2.ReadPinned(Path.Combine(dir, TokenizerFile), TokenizerSha256), llama.Config.VocabSize);
         SafetensorsFile file = SafetensorsFile.Open(Path.Combine(dir, ModelFile));
         try

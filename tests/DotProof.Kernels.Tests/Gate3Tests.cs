@@ -65,11 +65,26 @@ public class Gate3Tests
     }
 
     [Fact]
+    public void Honest_receipts_with_16_bit_activations_are_identical_on_every_path_and_verify()
+    {
+        var key = ReceiptSigningKey.Generate();
+        var results = Gate3Check.Honest("greedy", Gate3Check.SplitGreedy, Gate3Check.SyntheticSplit, Gate3Check.SplitGreedyHead, key)
+            .Concat(Gate3Check.Honest("sampled", Gate3Check.SplitSampled, Gate3Check.SyntheticSplit, Gate3Check.SplitSampledHead, key)).ToList();
+        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
+    }
+
+    [Fact]
     public void Every_tampered_receipt_is_rejected()
     {
         var results = Gate3Check.Tampered("sampled", Gate3Check.SyntheticSampled(IsaPath.Scalar), Gate3Check.Synthetic, ReceiptSigningKey.Generate()).ToList();
         Assert.True(results.Count >= 40);
         Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
+        // Relabelling a run as the other rounding, model hash and all, is caught by the replay itself.
+        Assert.Contains(results, r => r.Name.EndsWith("replayed in that rounding", StringComparison.Ordinal) && r.Detail.Contains("rejected by replay: step 0"));
+        results = Gate3Check.Tampered("split", Gate3Check.SplitSampled(IsaPath.Scalar), Gate3Check.SyntheticSplit, ReceiptSigningKey.Generate()).ToList();
+        Assert.True(results.Count >= 44);
+        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
+        Assert.Contains(results, r => r.Name.EndsWith("replayed in that rounding", StringComparison.Ordinal) && r.Detail.Contains("rejected by replay: step 0"));
         results = Gate3Check.Tampered("settings", Gate3Check.SettingsSampled(IsaPath.Scalar), Gate3Check.SyntheticSettings, ReceiptSigningKey.Generate()).ToList();
         Assert.True(results.Count >= 40);
         Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));

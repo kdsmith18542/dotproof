@@ -26,8 +26,9 @@ using DotProof.Tools;
 //   --manifests-out DIR  write this run's signed manifests, receipts recorded from tiles and public key to DIR
 //
 // Commands:
-//   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] MODEL
-//          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key
+//   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] [--activations 8|16] MODEL
+//          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key; the manifest fixes how
+//          many bits runs round each activation to (8 unless told otherwise), and the tiles are the same either way
 //   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling] [--threads N]
 //   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
@@ -59,7 +60,7 @@ try
             ["--model-dir", "--check", "--require", "--manifests-out"],
             ["--synthetic-only", "--golden"]), (Func<int>)Conformance),
         "tiles" => (new CommandSpec(
-            ["--out", "--tile-bytes", "--key", "--manifest", "--password-env", "--model-dir", "--model", "--tokenizer"],
+            ["--out", "--tile-bytes", "--key", "--manifest", "--password-env", "--model-dir", "--model", "--tokenizer", "--activations"],
             ["--synthetic"]), TilesCommand),
         "plan" => (new CommandSpec(
             ["--manifest", "--prompt-tokens", "--tokens", "--steps", "--memory", "--max-macs", "--threads"],
@@ -164,6 +165,9 @@ int Conformance()
     Run(Gate4Check.SyntheticSettings, Gate4Check.SettingsManifestSha256, Gate4Check.SettingsTiles, SyntheticSettingsCheck.GreedyLogitsSha256,
         [(0, 0, null), (SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed, Gate3Check.SettingsSampledHead)]);
 
+    Run(Gate4Check.SyntheticSplit, Gate4Check.SplitManifestSha256, Gate4Check.SettingsTiles, SyntheticSplitCheck.GreedyLogitsSha256,
+        [(0, 0, Gate3Check.SplitGreedyHead), (SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed, Gate3Check.SplitSampledHead)]);
+
     if (!options.Has("--synthetic-only"))
     {
         Gate4Subject stories = Stories260K(Gate2.Load(options.Value("--model-dir") ?? "models"));
@@ -207,6 +211,7 @@ int TilesCommand()
     int tileBytes = options.Value("--tile-bytes") is string tb ? int.Parse(tb) : TileLayout.DefaultTileBytes;
     (QuantizedModel model, byte[] modelSha, byte[] tokSha, _) = LoadModel() ?? throw new ArgumentException("tiles needs --model-dir, --model and --tokenizer, or --synthetic.");
     var store = new DirectoryTileStore(dir);
+    model = model.WithActivationBits(options.ActivationBits(8));
     ModelManifest m = ModelManifest.Build(model, modelSha, tokSha, store, tileBytes);
     Console.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
     if (options.Value("--key") is string keyFile)

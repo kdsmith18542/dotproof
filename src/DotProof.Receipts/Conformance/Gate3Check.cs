@@ -30,7 +30,26 @@ public static class Gate3Check
     public static ReceiptModel SyntheticSettings { get; } = new(SyntheticSettingsCheck.Model,
         SHA256.HashData(SyntheticModel.ModelFile(SyntheticSettingsCheck.Seed, sharedClassifier: false)), SHA256.HashData(SyntheticModel.TokenizerFile()));
 
-    /// <summary>The built-in models, for a verifier that is given a receipt for one of them.</summary>
+    /// <summary>Head hashes of the receipts of <see cref="SyntheticSplitCheck"/>'s model, which has 16-bit activations.</summary>
+    public const string SplitGreedyHead = "2156702317e624d0307510b33bc8538af5b42233b393a68ee48ff4027d195042";
+    public const string SplitSampledHead = "0e1ea41ff0492f1d9af6fd0e0661336d40027fd810cdd08bf6e950e6d9276266";
+
+    /// <summary>The second synthetic model with 16-bit activations: the same files and weights, another arithmetic.</summary>
+    public static ReceiptModel SyntheticSplit { get; } = SyntheticSettings.WithActivationBits(16);
+
+    /// <summary>A greedy run with no stop tokens.</summary>
+    public static ReceiptChain SplitGreedy(IsaPath path, int maxThreads = 1) =>
+        Recorder.Record(SyntheticSplit, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps, 0, 0, [], path, maxThreads);
+
+    /// <summary>A sampled run with no stop tokens.</summary>
+    public static ReceiptChain SplitSampled(IsaPath path, int maxThreads = 1) =>
+        Recorder.Record(SyntheticSplit, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps, SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
+            [], path, maxThreads);
+
+    /// <summary>
+    /// The built-in models, for a verifier that is given a receipt for one of them. Those with 16-bit activations come from
+    /// <see cref="ReceiptModel.WithActivationBits"/>.
+    /// </summary>
     public static IReadOnlyList<ReceiptModel> BuiltIn { get; } = [Synthetic, SyntheticSettings];
 
     /// <summary>A greedy run that ends at a stop token.</summary>
@@ -119,8 +138,13 @@ public static class Gate3Check
 
         // A receipt that names other settings, with the arithmetic name that goes with them.
         SealedReceipt Resettle(ModelSettings s) => key.Seal(With(Steps(), header: h with { Settings = s, Arithmetic = s.Arithmetic }));
-        string otherArithmetic = h.Arithmetic == ModelSettings.Int1 ? ModelSettings.Int2 : ModelSettings.Int1;
+        string[] otherArithmetics = [.. new[] { ModelSettings.Int1, ModelSettings.Int2, ModelSettings.Int3 }.Where(a => a != h.Arithmetic)];
         ModelSettings otherSettings = h.Settings == ModelSettings.Llama2C ? SyntheticSettingsCheck.Settings : ModelSettings.Llama2C;
+
+        // Everything a run with the other activation rounding would write in the header, over this run's steps.
+        ReceiptModel otherBits = model.WithActivationBits(24 - h.Settings.ActivationBits);
+        ModelSettings otherRounding = otherBits.Model.Config.Settings;
+        SealedReceipt relabelled = key.Seal(With(Steps(), header: h with { Settings = otherRounding, Arithmetic = otherRounding.Arithmetic, QuantizedSha256 = otherBits.QuantizedSha256 }));
 
         var cases = new List<(string Name, SealedReceipt Receipt, VerifyOptions Options)>
         {
@@ -139,7 +163,11 @@ public static class Gate3Check
             ("seed changed, trusted reseal", key.Seal(With(Steps(), header: h with { Seed = h.Seed + 1, TemperatureQ16 = h.TemperatureQ16 == 0 ? FixedPoint.One : h.TemperatureQ16 })), Full()),
             ("model hash changed, trusted reseal", key.Seal(With(Steps(), header: h with { ModelSha256 = SHA256.HashData(h.ModelSha256) })), Full()),
             ("arithmetic name changed, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = "dotproof-int/0" })), None()),
-            ("the other arithmetic's name, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = otherArithmetic })), None()),
+            ($"{otherArithmetics[0]} as the arithmetic's name, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = otherArithmetics[0] })), None()),
+            ($"{otherArithmetics[1]} as the arithmetic's name, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = otherArithmetics[1] })), None()),
+            ("the other activation rounding, trusted reseal", Resettle(otherRounding), Full()),
+            ("the other activation rounding and its model hash, trusted reseal, replayed in that rounding", relabelled, Full() with { Model = otherBits }),
+            ("the other activation rounding and its model hash, trusted reseal, only one step rechecked in that rounding", relabelled, Spot(mid) with { Model = otherBits }),
             ("another rotary base, trusted reseal", Resettle(h.Settings with { RopeBase = h.Settings.RopeBase + 1 }), Full()),
             ("the other pair layout, trusted reseal", Resettle(h.Settings with { RopeLayout = 1 - h.Settings.RopeLayout }), Full()),
             ("another norm epsilon, trusted reseal", Resettle(h.Settings with { NormEpsilonQ32 = h.Settings.NormEpsilonQ32 + 1 }), Full()),

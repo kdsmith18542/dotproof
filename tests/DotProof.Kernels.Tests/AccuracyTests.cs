@@ -43,7 +43,6 @@ public class AccuracyTests
     {
         QuantizedModel model = SyntheticSettingsCheck.Model;
         var reference = new FloatReference(SyntheticSettingsCheck.Checkpoint, SyntheticSettingsCheck.Settings);
-        FloatReference weightsOnly = FloatReference.FromQuantized(model);
 
         // The same counts, worked out here from the logits.
         int same = 0, floatRight = 0, integerRight = 0;
@@ -62,16 +61,20 @@ public class AccuracyTests
             integerLoss += Accuracy.Loss(Array.ConvertAll(raw, v => v / 65536.0), Text[pos + 1]);
         }
 
-        Accuracy a = Accuracy.Measure(model, reference, weightsOnly, Text);
-        Assert.Equal((Text.Length - 1, same, floatRight, integerRight), (a.Predictions, a.SameTop, a.FloatRight, a.IntegerRight));
+        // The float model against itself, second here, loses nothing.
+        var itself = new FloatReference(SyntheticSettingsCheck.Checkpoint, SyntheticSettingsCheck.Settings);
+        AccuracyModel[] models = [AccuracyModel.Integer("integer", model, Text.Length), new("itself", itself.Forward)];
+        Accuracy a = Accuracy.Measure(reference, models, Text);
+        Assert.Equal((Text.Length - 1, floatRight), (a.Predictions, a.FloatRight));
         Assert.Equal(floatLoss, a.FloatLoss, 1e-9);
-        Assert.Equal(integerLoss, a.IntegerLoss, 1e-9);
+        Assert.Equal(("integer", same, integerRight), (a.Models[0].Name, a.Models[0].SameTop, a.Models[0].Right));
+        Assert.Equal(integerLoss, a.Models[0].Loss, 1e-9);
+        Assert.Equal(new AccuracyScore("itself", a.Predictions, floatRight, a.FloatLoss), a.Models[1]);
 
-        // The float model against itself loses nothing.
-        Accuracy self = Accuracy.Measure(model, reference, new FloatReference(SyntheticSettingsCheck.Checkpoint, SyntheticSettingsCheck.Settings), Text);
-        Assert.Equal((self.Predictions, self.FloatLoss), (self.WeightsOnlySameTop, self.WeightsOnlyLoss));
-        Assert.Equal(2 * a.Predictions, (a + self).Predictions);
-        Assert.Throws<ArgumentException>(() => Accuracy.Measure(model, reference, weightsOnly, [1]));
+        Accuracy twice = a + Accuracy.Measure(reference, models, Text);
+        Assert.Equal((2 * a.Predictions, 2 * same), (twice.Predictions, twice.Models[0].SameTop));
+        Assert.Throws<ArgumentException>(() => a + Accuracy.Measure(reference, models[..1], Text));
+        Assert.Throws<ArgumentException>(() => Accuracy.Measure(reference, models, [1]));
     }
 
     [Fact]

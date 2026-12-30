@@ -110,7 +110,8 @@ public static class Generator
     public static IReadOnlyList<int> StopsFor(ModelConfig config, bool stopAtBos)
     {
         if (!stopAtBos) return [];
-        if (config.Settings != ModelSettings.Llama2C) throw new ArgumentException("This model doesn't have llama2.c's settings, so name its stop tokens.", nameof(stopAtBos));
+        // What a token means is the float model's business, so the activation bits don't matter here.
+        if (config.Settings with { ActivationBits = 8 } != ModelSettings.Llama2C) throw new ArgumentException("This model doesn't have llama2.c's settings, so name its stop tokens.", nameof(stopAtBos));
         return StopTokens.Llama2C;
     }
 

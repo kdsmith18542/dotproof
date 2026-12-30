@@ -30,7 +30,7 @@ public static class ManifestFormat
     /// The format a manifest is written in, which follows from the model it describes, as a receipt's does
     /// (<see cref="ReceiptHeader.Version"/>): 1 if that says everything, 2 otherwise.
     /// </summary>
-    public static int Version(ModelManifest m) => m.Arithmetic != ModelSettings.Int2 && m.Config.Settings == ModelSettings.Llama2C
+    public static int Version(ModelManifest m) => m.Arithmetic is not (ModelSettings.Int2 or ModelSettings.Int3) && m.Config.Settings == ModelSettings.Llama2C
         && m.StopTokens.SequenceEqual(StopTokens.Llama2C) ? 1 : 2;
 
     /// <summary>The format's name for a manifest.</summary>
@@ -176,7 +176,7 @@ public static class ManifestFile
         }
         else
         {
-            config = config with { Settings = Need(dto.Settings, "settings").Read() };
+            config = config with { Settings = Need(dto.Settings, "settings").Read(Need(dto.Arithmetic, "arithmetic")) };
             stopTokens = Need(dto.StopTokens, "stop_tokens");
             if (config.Heads <= 0 || cd.HeadSize != config.HeadSize)
                 throw new InvalidDataException($"head_size is {cd.HeadSize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "missing"}; only dim / heads is supported.");

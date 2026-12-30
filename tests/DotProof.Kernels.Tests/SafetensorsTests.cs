@@ -17,7 +17,7 @@ public class SafetensorsTests
 
     private static string Refused(string header, int dataBytes = 0) => Assert.Throws<InvalidDataException>(() => Open(header, dataBytes)).Message;
 
-    private static HuggingFaceLlama Config(string json) => HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(json));
+    private static HuggingFaceLlama Config(string json) => HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(json), activationBits: 8);
 
     private static string Tensor(string name, string dtype, string shape, long begin, long end) =>
         $"\"{name}\":{{\"dtype\":\"{dtype}\",\"shape\":{shape},\"data_offsets\":[{begin},{end}]}}";

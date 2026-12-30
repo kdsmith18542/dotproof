@@ -25,12 +25,14 @@ using DotProof.Tools;
 //   --model F --config C      load a Hugging Face Llama (F is a .safetensors file, C its config.json) and print its shape,
 //                             settings and hashes; add --tokenizer T (its tokenizer.json), --prompt TEXT, --steps N
 //                             and --compare-float N to run it on text (greedy)
+//   --activations 8|16        with --model: bits each activation is rounded to (default: 16 with --config, otherwise 8)
 CommandLine options;
 try
 {
     options = CommandLine.Parse("", args, args.Contains("--model")
-        ? new CommandSpec(["--model", "--config", "--tokenizer", "--prompt", "--steps", "--compare-float"], [])
+        ? new CommandSpec(["--model", "--config", "--tokenizer", "--prompt", "--steps", "--compare-float", "--activations"], [])
         : new CommandSpec(["--model-dir", "--check", "--require", "--compare-float"], ["--fetch", "--fetch-only", "--golden"]));
+    options.ActivationBits(8); // a wrong value is an error before anything runs
 }
 catch (ArgumentException e)
 {
@@ -47,9 +49,9 @@ if (options.Value("--model") is string anyModel)
             Console.Error.WriteLine($"error: with --config, {extra} needs --tokenizer.");
             return 2;
         }
-        return RunHuggingFace(anyModel, configFile, tokenizerFile, options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
+        return RunHuggingFace(anyModel, configFile, options.ActivationBits(HuggingFaceLlama.DefaultActivationBits), tokenizerFile, options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
     }
-    return RunAny(anyModel, options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
+    return RunAny(anyModel, options.ActivationBits(8), options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
         options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
 }
 
@@ -82,6 +84,9 @@ foreach (string dtype in new[] { "F32", "BF16" })
     if (!ok) failures++;
     Console.WriteLine($"  {$"quantized weights, {dtype} safetensors",-44} {(ok ? "same as pinned" : "DIFFERENT from pinned")}");
 }
+bool splitQuant = SyntheticSplitCheck.Model.Sha256() == SyntheticSplitCheck.QuantizedSha256;
+if (!splitQuant) failures++;
+Console.WriteLine($"  {"quantized weights, 16-bit activations",-44} {(splitQuant ? "same as pinned" : "DIFFERENT from pinned")}");
 foreach (IsaPath p in supported)
 {
     foreach ((string label, GenerationResult r, string expected) in new[]
@@ -89,6 +94,8 @@ foreach (IsaPath p in supported)
         ($"{p}, greedy", SyntheticCheck.Greedy(p), SyntheticCheck.GreedyLogitsSha256),
         ($"{p}, greedy, prompt one token at a time", SyntheticCheck.Greedy(p, batchedPrefill: false), SyntheticCheck.GreedyLogitsSha256),
         ($"{p}, sampled", SyntheticCheck.Sampled(p), SyntheticCheck.SampledLogitsSha256),
+        ($"{p}, 16-bit activations", SyntheticSplitCheck.Greedy(p), SyntheticSplitCheck.GreedyLogitsSha256),
+        ($"{p}, 16-bit activations, one token at a time", SyntheticSplitCheck.Greedy(p, batchedPrefill: false), SyntheticSplitCheck.GreedyLogitsSha256),
     })
     {
         bool ok = r.LogitsSha256 == expected;
@@ -258,14 +265,14 @@ static int ArgMax(double[] v)
     return b;
 }
 
-static int RunHuggingFace(string modelFile, string configFile, string? tokenizerFile, string prompt, int steps, int compare)
+static int RunHuggingFace(string modelFile, string configFile, int activationBits, string? tokenizerFile, string prompt, int steps, int compare)
 {
     try
     {
-        HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile));
+        HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile), activationBits);
         ModelConfig c = llama.Config;
         Console.WriteLine($"dim {c.Dim}, hidden {c.HiddenDim}, {c.Layers} layers, {c.Heads} heads ({c.KvHeads} KV), vocab {c.VocabSize}, context {c.SeqLen}, {(c.SharedClassifier ? "shared" : "separate")} classifier");
-        Console.WriteLine($"{c.Settings.Arithmetic}: rotary base {c.Settings.RopeBase}, {c.Settings.RopeLayout} pairs, norm epsilon {c.Settings.NormEpsilonQ32} / 2^32; stop tokens {(llama.StopTokens.Count == 0 ? "none" : string.Join(',', llama.StopTokens))}");
+        Console.WriteLine($"{c.Settings.Arithmetic}: rotary base {c.Settings.RopeBase}, {c.Settings.RopeLayout} pairs, norm epsilon {c.Settings.NormEpsilonQ32} / 2^32, {c.Settings.ActivationBits}-bit activations; stop tokens {(llama.StopTokens.Count == 0 ? "none" : string.Join(',', llama.StopTokens))}");
         using var file = SafetensorsFile.Open(modelFile);
         Console.WriteLine($"File: {file.Length:N0} bytes, {file.Tensors.Count} tensors, SHA-256 {Convert.ToHexStringLower(file.Sha256())}");
         var sw = Stopwatch.StartNew();
@@ -309,10 +316,10 @@ static (GenerationResult Result, int Failures) RunPaths(QuantizedModel model, in
     return (first, failures);
 }
 
-static int RunAny(string modelFile, string tokFile, string prompt, int steps, int compare)
+static int RunAny(string modelFile, int activationBits, string tokFile, string prompt, int steps, int compare)
 {
     var ck = Llama2Checkpoint.Parse(File.ReadAllBytes(modelFile));
-    var model = QuantizedModel.FromCheckpoint(ck);
+    var model = QuantizedModel.FromCheckpoint(ck).WithActivationBits(activationBits);
     var tok = Tokenizer.Parse(File.ReadAllBytes(tokFile), ck.Config.VocabSize);
     int[] prompt0 = tok.Encode(prompt);
     (GenerationResult first, int failures) = RunPaths(model, prompt0, steps, StopTokens.Llama2C);
