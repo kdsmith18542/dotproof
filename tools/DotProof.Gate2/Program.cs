@@ -22,11 +22,13 @@ using DotProof.Tools;
 //   --compare-float N  compare the first N greedy steps of each prompt with the double-precision float model
 //   --model F --tokenizer T   run any legacy llama2.c model and tokenizer instead (no SHA check, no golden file)
 //   --prompt TEXT --steps N   with --model: the prompt and number of tokens (greedy)
+//   --model F --config C      load a Hugging Face Llama (F is a .safetensors file, C its config.json) and print its shape,
+//                             settings and hashes; running it on text needs its tokenizer, which isn't supported yet
 CommandLine options;
 try
 {
     options = CommandLine.Parse("", args, args.Contains("--model")
-        ? new CommandSpec(["--model", "--tokenizer", "--prompt", "--steps", "--compare-float"], [])
+        ? new CommandSpec(["--model", "--config", "--tokenizer", "--prompt", "--steps", "--compare-float"], [])
         : new CommandSpec(["--model-dir", "--check", "--require", "--compare-float"], ["--fetch", "--fetch-only", "--golden"]));
 }
 catch (ArgumentException e)
@@ -36,6 +38,15 @@ catch (ArgumentException e)
 }
 if (options.Value("--model") is string anyModel)
 {
+    if (options.Value("--config") is string configFile)
+    {
+        if (new[] { "--tokenizer", "--prompt", "--steps", "--compare-float" }.FirstOrDefault(o => options.Value(o) is not null) is string extra)
+        {
+            Console.Error.WriteLine($"error: {extra} doesn't work with --config, which only loads the model.");
+            return 2;
+        }
+        return LoadSafetensors(anyModel, configFile);
+    }
     return RunAny(anyModel, options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
         options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
 }
@@ -63,6 +74,12 @@ Console.WriteLine("== synthetic model (built in, pinned hashes)");
 bool synthQuant = SyntheticCheck.Model.Sha256() == SyntheticCheck.QuantizedSha256;
 if (!synthQuant) failures++;
 Console.WriteLine($"  {"quantized weights",-44} {(synthQuant ? "same as pinned" : "DIFFERENT from pinned")}");
+foreach (string dtype in new[] { "F32", "BF16" })
+{
+    bool ok = SyntheticSafetensors.Load(dtype).Sha256() == SyntheticSafetensors.QuantizedSha256(dtype);
+    if (!ok) failures++;
+    Console.WriteLine($"  {$"quantized weights, {dtype} safetensors",-44} {(ok ? "same as pinned" : "DIFFERENT from pinned")}");
+}
 foreach (IsaPath p in supported)
 {
     foreach ((string label, GenerationResult r, string expected) in new[]
@@ -236,6 +253,28 @@ static int ArgMax(double[] v)
     int b = 0;
     for (int i = 1; i < v.Length; i++) if (v[i] > v[b]) b = i;
     return b;
+}
+
+static int LoadSafetensors(string modelFile, string configFile)
+{
+    try
+    {
+        HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile));
+        ModelConfig c = llama.Config;
+        Console.WriteLine($"dim {c.Dim}, hidden {c.HiddenDim}, {c.Layers} layers, {c.Heads} heads ({c.KvHeads} KV), vocab {c.VocabSize}, context {c.SeqLen}, {(c.SharedClassifier ? "shared" : "separate")} classifier");
+        Console.WriteLine($"{c.Settings.Arithmetic}: rotary base {c.Settings.RopeBase}, {c.Settings.RopeLayout} pairs, norm epsilon {c.Settings.NormEpsilonQ32} / 2^32; stop tokens {(llama.StopTokens.Count == 0 ? "none" : string.Join(',', llama.StopTokens))}");
+        using var file = SafetensorsFile.Open(modelFile);
+        Console.WriteLine($"File: {file.Length:N0} bytes, {file.Tensors.Count} tensors, SHA-256 {Convert.ToHexStringLower(file.Sha256())}");
+        var sw = Stopwatch.StartNew();
+        var model = QuantizedModel.FromSafetensors(file, c);
+        Console.WriteLine($"Quantized in {sw.Elapsed.TotalSeconds:F1} s, SHA-256 {model.Sha256()}");
+        return 0;
+    }
+    catch (InvalidDataException e)
+    {
+        Console.Error.WriteLine($"error: {e.Message}");
+        return 1;
+    }
 }
 
 static int RunAny(string modelFile, string tokFile, string prompt, int steps, int compare)

@@ -16,12 +16,13 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
 
 Not built yet:
 
 - the F# contract compiler
-- checkpoint formats other than llama2.c's legacy float32 one; stories260K is the only trained model the tests and CI run
+- Hugging Face tokenizers, so a model loaded from safetensors can't run on text yet; stories260K is the only trained model the tests and CI run
+- checkpoints split over several safetensors files, and formats other than safetensors and llama2.c's legacy float32 one
 - a network tile store and prefetching
 - timestamps in receipts, and any way to fetch, date or expire a revocation list
 - a tagged release or published packages
@@ -216,9 +217,32 @@ Version 1 is unchanged, so every existing hash, receipt and manifest stays valid
 - **Stop tokens.** A list of token ids in ascending order without repeats, or empty. They don't affect the logits, so they are not in the model hash. The receipt records the list the run used and gives `stop_token` as the reason when it stopped at one; the manifest records the model's own list, which `record` uses unless told otherwise.
 - **Kept for later models.** The head size must be dim / heads and `qk_norm` must be false for now. They are in the formats because Qwen3 needs both, so supporting it won't need a third version.
 
-A llama2.c checkpoint doesn't record its settings, so the library takes them as an argument (`QuantizedModel.FromCheckpoint(checkpoint, settings)`), and the runners assume llama2.c's. `record` takes `--stop-tokens 0,2` in both runners.
+[Hugging Face models](#hugging-face-models) carry their settings in `config.json`. A llama2.c checkpoint doesn't record its settings, so the library takes them as an argument (`QuantizedModel.FromCheckpoint(checkpoint, settings)`), and the runners assume llama2.c's. `record` takes `--stop-tokens 0,2` in both runners.
 
 The tests check that each setting changes the model hash and the logits, that Hugging Face's row order with half-split pairs gives the same bits as the original order with interleaved ones, that the checked-in Gate 3 receipt still verifies and is written back unchanged, and that changing any setting, the version or the stop tokens is caught.
+
+## Hugging Face models
+
+`QuantizedModel.FromSafetensors(file, config)` loads a Llama model as Hugging Face publishes it: the weights from one `.safetensors` file (BF16 or F32), the shape, settings and stop tokens from its `config.json`.
+
+```csharp
+HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes("config.json"));
+using SafetensorsFile file = SafetensorsFile.Open("model.safetensors");
+QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);   // file.Sha256() is the checkpoint hash for a receipt
+```
+
+- **Memory.** Only the header is read at first, then about a megabyte of weights at a time, so the file can be larger than 2 GB or than memory. The int8 model does have to fit.
+- **Same bits.** A model has the same integer hash whichever format its weights come from. BF16 widens to float32 exactly, and everything after that is the arithmetic of [Gate 2](#gate-2). Hugging Face files use half-split rotary pairs, so these models are always `dotproof-int/2`.
+- **Broken files.** The header must be strict JSON of at most 100 MB with no repeated name, each tensor's size must match its shape, and the tensors must cover the rest of the file exactly, with no gap, overlap or leftover. NaN and infinity are refused.
+- **Other models.** The file must hold exactly the tensors the config describes. A config that asks for something DotProof doesn't compute is refused, not approximated: another model type or activation, biases, scaled rotary embeddings, a head size other than dim / heads, or quantized weights.
+
+The Gate 2 runner can load such a model and print its shape, settings and hashes. Running it on text needs its tokenizer, which isn't supported yet.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json
+```
+
+The tests and the Gate 2 runner load the synthetic model with its own settings from safetensors files and check it against the pinned hashes, on every machine CI has.
 
 ## Encrypted signing keys
 
