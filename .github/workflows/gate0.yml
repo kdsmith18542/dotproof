@@ -23,8 +23,11 @@ jobs:
             require: Scalar,Avx2
           - os: ubuntu-24.04-arm
             require: Scalar,AdvSimd,ArmDot
-          - os: macos-latest
-            require: Scalar,AdvSimd,ArmDot
+          # An Intel Mac, because GitHub often has no Apple silicon Mac free and cancels the job, which skips every
+          # job that needs this one. apple-silicon.yml runs Apple silicon nightly. GitHub ends Intel Macs in August
+          # 2027: by then, move this back to an Apple silicon label with "require: Scalar,AdvSimd,ArmDot".
+          - os: macos-26-intel
+            require: Scalar,Avx2
           - os: windows-latest
             require: Scalar,Avx2
     runs-on: ${{ matrix.os }}

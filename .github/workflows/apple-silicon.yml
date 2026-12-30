@@ -1,0 +1,46 @@
+name: apple-silicon
+
+# The cross-isa job from gate0.yml on an Apple silicon Mac, once a night. It isn't part of gate0.yml because GitHub
+# often has no Apple silicon Mac free, and a cancelled job there skips the jobs that need it. This workflow never runs
+# on pull requests, so it can't hold one up. Keep its steps the same as cross-isa's, without the uploads.
+on:
+  schedule:
+    - cron: "17 4 * * *" # 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-silicon:
+    name: Apple silicon
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Show CPU paths and throughput
+        run: dotnet run -c Release --project tools/DotProof.Gate0 -- --require Scalar,AdvSimd,ArmDot
+      - name: Gate 1 hashes and accuracy
+        run: dotnet run -c Release --project tools/DotProof.Gate1 -- --check tests/DotProof.Kernels.Tests/gate1-golden.json
+      - name: Gate 2, one small model end to end
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate2 --
+          --fetch --model-dir models --require Scalar,AdvSimd,ArmDot
+          --check tests/DotProof.Kernels.Tests/gate2-golden.json --compare-float 128
+      - name: Gate 3, receipts and a verifier
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate3 --
+          --model-dir models --require Scalar,AdvSimd,ArmDot
+          --check tests/DotProof.Kernels.Tests/gate3-golden.json
+      - name: Gate 4, budget planner, tile store and signed manifests
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate4 --
+          --model-dir models --require Scalar,AdvSimd,ArmDot
+          --check tests/DotProof.Kernels.Tests/gate4-golden.json
+      - name: Test against golden hashes
+        run: dotnet test -c Release
+        env:
+          DOTPROOF_MODEL_DIR: ${{ github.workspace }}/models
+          DOTPROOF_REQUIRE_MODEL: "1"
