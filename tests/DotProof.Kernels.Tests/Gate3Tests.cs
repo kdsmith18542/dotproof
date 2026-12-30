@@ -56,10 +56,22 @@ public class Gate3Tests
     }
 
     [Fact]
+    public void Honest_receipts_with_other_settings_are_identical_on_every_path_and_verify()
+    {
+        var key = ReceiptSigningKey.Generate();
+        var results = Gate3Check.Honest("greedy", Gate3Check.SettingsGreedy, Gate3Check.SyntheticSettings, Gate3Check.SettingsGreedyHead, key)
+            .Concat(Gate3Check.Honest("sampled", Gate3Check.SettingsSampled, Gate3Check.SyntheticSettings, Gate3Check.SettingsSampledHead, key)).ToList();
+        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
+    }
+
+    [Fact]
     public void Every_tampered_receipt_is_rejected()
     {
         var results = Gate3Check.Tampered("sampled", Gate3Check.SyntheticSampled(IsaPath.Scalar), Gate3Check.Synthetic, ReceiptSigningKey.Generate()).ToList();
-        Assert.True(results.Count >= 20);
+        Assert.True(results.Count >= 37);
+        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
+        results = Gate3Check.Tampered("settings", Gate3Check.SettingsSampled(IsaPath.Scalar), Gate3Check.SyntheticSettings, ReceiptSigningKey.Generate()).ToList();
+        Assert.True(results.Count >= 37);
         Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
     }
 

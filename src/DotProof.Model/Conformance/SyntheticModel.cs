@@ -79,6 +79,37 @@ public static class SyntheticModel
 }
 
 /// <summary>
+/// A second synthetic model, with settings that all differ from llama2.c's (so it runs as "dotproof-int/2"), its own
+/// output matrix, and stop tokens other than BOS. Its results are pinned and checked wherever the first one's are.
+/// </summary>
+public static class SyntheticSettingsCheck
+{
+    public const ulong Seed = 20261230;
+    public const string QuantizedSha256 = "c48a985e5a160d2b28ab1e7d16825600d3f277cd3970fd4d29fbcdd51e1a4cb9";
+    public const string GreedyLogitsSha256 = "52ca105d6d68f871a8b83c72464ce20c0ec31a06581292547da00ffad7ccfe8b";
+    public const int Steps = 80;
+
+    /// <summary>Base 100000, half-split pairs and ε = round(1e−6 × 2^32) / 2^32.</summary>
+    public static ModelSettings Settings { get; } = new(100_000, Kernels.RopeLayout.Half, 4295);
+
+    /// <summary>The greedy run produces 0 at its 19th step and never produces 2.</summary>
+    public static IReadOnlyList<int> StopTokens { get; } = [0, 2];
+
+    private static readonly Lazy<(Llama2Checkpoint Checkpoint, QuantizedModel Model)> Loaded = new(() =>
+    {
+        var ck = Llama2Checkpoint.Parse(SyntheticModel.ModelFile(Seed, sharedClassifier: false));
+        return (ck, QuantizedModel.FromCheckpoint(ck, Settings));
+    });
+
+    public static Llama2Checkpoint Checkpoint => Loaded.Value.Checkpoint;
+    public static QuantizedModel Model => Loaded.Value.Model;
+
+    /// <summary>The greedy run without stop tokens.</summary>
+    public static GenerationResult Greedy(Kernels.IsaPath path, int maxThreads = 1, bool batchedPrefill = true) =>
+        Generator.Run(new Transformer(Model, path, maxThreads), SyntheticCheck.Prompt, Steps, new Sampler(), [], batchedPrefill);
+}
+
+/// <summary>
 /// The synthetic model's pinned results. The xunit tests and the Gate 2 runner (also on WebAssembly, where the
 /// tests don't run) both check them, so every machine must quantize and run the synthetic model to the same bits.
 /// </summary>

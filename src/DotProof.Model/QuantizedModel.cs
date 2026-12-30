@@ -63,9 +63,11 @@ public sealed class QuantizedModel : IModelWeights
     }
 
     /// <summary>Quantizes a float32 checkpoint.</summary>
-    public static QuantizedModel FromCheckpoint(Llama2Checkpoint ck)
+    /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
+    public static QuantizedModel FromCheckpoint(Llama2Checkpoint ck, ModelSettings? settings = null)
     {
-        ModelConfig c = ck.Config;
+        ModelConfig c = ck.Config with { Settings = settings ?? ck.Config.Settings };
+        if (c.Settings.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(settings));
         int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
         var layers = new QuantLayer[c.Layers];
         for (int l = 0; l < c.Layers; l++)
@@ -94,15 +96,15 @@ public sealed class QuantizedModel : IModelWeights
     }
 
     /// <summary>
-    /// SHA-256 of every integer the model runs on, in a fixed order: the config, then for the embedding,
+    /// SHA-256 of every integer the model runs on, in a fixed order: the config
+    /// (with the settings, unless they are llama2.c's; see <see cref="ModelSettings.Arithmetic"/>), then for the embedding,
     /// each layer (attention gains, wq, wk, wv, wo, FFN gains, w1, w2, w3), the final gains and the classifier,
     /// each matrix as its int8 values followed by its int64 scales, all little-endian. Identical on every machine.
     /// </summary>
     public string Sha256()
     {
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        ModelConfig c = Config;
-        AppendInts(h, [c.Dim, c.HiddenDim, c.Layers, c.Heads, c.KvHeads, c.VocabSize, c.SeqLen, c.SharedClassifier ? 1 : 0]);
+        ModelSettings.AppendConfig(h, Config);
         Append(h, Embedding);
         foreach (QuantLayer l in Layers)
         {

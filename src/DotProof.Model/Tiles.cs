@@ -46,7 +46,7 @@ public sealed record TensorTiles(string Name, TensorKind Kind, int Rows, int Col
 /// </para>
 /// <para>
 /// A tile's payload is exactly those bytes, little-endian, and its id is the SHA-256 of the payload. So the config
-/// as eight int32 followed by every tile's payload in order is the byte string <see cref="QuantizedModel.Sha256"/>
+/// (as <see cref="QuantizedModel.Sha256"/> starts with it) followed by every tile's payload in order is the byte string <see cref="QuantizedModel.Sha256"/>
 /// hashes: reading every tile once proves the integer model's hash.
 /// </para>
 /// </remarks>
@@ -127,7 +127,7 @@ public static class TileLayout
     public static long LayerBytes(ModelConfig c) =>
         Tensors(c).Skip(FirstTensorOfLayer(0)).Take(9).Sum(t => TensorBytes(t.Kind, t.Rows, t.Cols));
 
-    /// <summary>The config as the eight int32 that start <see cref="QuantizedModel.Sha256"/>'s input.</summary>
+    /// <summary>The config's eight sizes as int32, in the order <see cref="QuantizedModel.Sha256"/> and manifests list them.</summary>
     public static int[] ConfigInts(ModelConfig c) =>
         [c.Dim, c.HiddenDim, c.Layers, c.Heads, c.KvHeads, c.VocabSize, c.SeqLen, c.SharedClassifier ? 1 : 0];
 
@@ -180,6 +180,12 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
     ModelConfig Config, int TileBytes, IReadOnlyList<TensorTiles> Tensors)
 {
     /// <summary>
+    /// The tokens this model ends its text with, for a run that isn't told otherwise. They don't change the arithmetic,
+    /// so the integer model's hash leaves them out; a receipt records the ones its run used.
+    /// </summary>
+    public IReadOnlyList<int> StopTokens { get; init; } = Model.StopTokens.Llama2C;
+
+    /// <summary>
     /// Why this manifest can't describe a runnable model, or null: the config must be valid, the tile size in range,
     /// and the tensors exactly <see cref="TileLayout.Tensors"/> with as many tiles as <see cref="TileLayout.Spans"/>
     /// gives; a shared classifier must list the embedding's tiles.
@@ -189,6 +195,8 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
         if (Config.Problem() is string configProblem) return $"config: {configProblem}";
         if (TileBytes < TileLayout.MinTileBytes || TileBytes > TileLayout.MaxTileBytes)
             return $"tile_bytes must be {TileLayout.MinTileBytes} to {TileLayout.MaxTileBytes}";
+        if (Model.StopTokens.Problem(StopTokens) is string stopProblem) return stopProblem;
+        if (StopTokens.Any(t => t >= Config.VocabSize)) return $"a stop token is outside the vocabulary of {Config.VocabSize}";
         if (ModelSha256.Length != 32 || TokenizerSha256.Length != 32 || QuantizedSha256.Length != 32) return "a file hash is not 32 bytes";
         var expected = TileLayout.Tensors(Config);
         if (Tensors.Count != expected.Count) return $"{Tensors.Count} tensors; this config has {expected.Count}";
@@ -226,7 +234,7 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
     {
         ArgumentNullException.ThrowIfNull(reader);
         using var h = System.Security.Cryptography.IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        QuantizedModel.AppendInts(h, TileLayout.ConfigInts(Config));
+        ModelSettings.AppendConfig(h, Config);
         foreach ((TensorTiles t, TileSpan s, byte[] id) in AllTiles()) h.AppendData(reader.Read(id, s.Bytes, t.Name));
         return Convert.ToHexStringLower(h.GetHashAndReset());
     }
@@ -238,14 +246,18 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
     /// Cuts <paramref name="model"/> into tiles, writes each to <paramref name="store"/> and returns the manifest.
     /// The same model and tile size give the same tiles and manifest on every machine.
     /// </summary>
-    public static ModelManifest Build(QuantizedModel model, byte[] modelSha256, byte[] tokenizerSha256, string arithmetic, ITileStore store,
-        int tileBytes = TileLayout.DefaultTileBytes)
+    /// <param name="stopTokens">
+    /// The tokens the model ends its text with; null means BOS, as in llama2.c, and is refused for a model with other settings.
+    /// </param>
+    public static ModelManifest Build(QuantizedModel model, byte[] modelSha256, byte[] tokenizerSha256, ITileStore store,
+        int tileBytes = TileLayout.DefaultTileBytes, IEnumerable<int>? stopTokens = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(store);
         ArgumentOutOfRangeException.ThrowIfLessThan(tileBytes, TileLayout.MinTileBytes);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(tileBytes, TileLayout.MaxTileBytes);
         ModelConfig c = model.Config;
+        int[] stops = Model.StopTokens.Normalize(stopTokens ?? Generator.StopsFor(c, stopAtBos: true));
         var tensors = new List<TensorTiles>();
         foreach ((string name, TensorKind kind, int rows, int cols) in TileLayout.Tensors(c))
         {
@@ -259,7 +271,10 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
             }
             tensors.Add(new TensorTiles(name, kind, rows, cols, ids));
         }
-        return new ModelManifest(arithmetic, [.. modelSha256], [.. tokenizerSha256], Convert.FromHexString(model.Sha256()), c, tileBytes, tensors);
+        return new ModelManifest(c.Settings.Arithmetic, [.. modelSha256], [.. tokenizerSha256], Convert.FromHexString(model.Sha256()), c, tileBytes, tensors)
+        {
+            StopTokens = stops,
+        };
     }
 
     private static QuantMatrix MatrixOf(QuantizedModel m, string name) => name switch

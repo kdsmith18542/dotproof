@@ -20,8 +20,9 @@ public sealed record ReceiptModel(IModelWeights Model, byte[] ModelSha256, byte[
     public byte[] QuantizedSha256 => _quantized ??= Convert.FromHexString(Model.Sha256());
 
     /// <summary>Builds the integer model from a checkpoint file and hashes both files.</summary>
-    public static ReceiptModel FromFiles(byte[] checkpointFile, byte[] tokenizerFile) =>
-        new(QuantizedModel.FromCheckpoint(Llama2Checkpoint.Parse(checkpointFile)), SHA256.HashData(checkpointFile), SHA256.HashData(tokenizerFile));
+    /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
+    public static ReceiptModel FromFiles(byte[] checkpointFile, byte[] tokenizerFile, ModelSettings? settings = null) =>
+        new(QuantizedModel.FromCheckpoint(Llama2Checkpoint.Parse(checkpointFile), settings), SHA256.HashData(checkpointFile), SHA256.HashData(tokenizerFile));
 
     /// <summary>
     /// The model a signed manifest describes, read from <paramref name="store"/> with <paramref name="residentLayers"/>
@@ -41,25 +42,41 @@ public sealed record ReceiptModel(IModelWeights Model, byte[] ModelSha256, byte[
 public static class Recorder
 {
     /// <summary>
+    /// Records as the overload that takes stop tokens does, stopping at BOS or, if <paramref name="stopAtBos"/> is false,
+    /// at no token. A model with other settings than llama2.c's has to name its stop tokens.
+    /// </summary>
+    public static ReceiptChain Record(ReceiptModel model, int[] promptTokens, int maxNewTokens, int temperatureQ16 = 0, ulong seed = 0,
+        bool stopAtBos = true, IsaPath path = IsaPath.Scalar, int maxThreads = 1, int prefillChunk = 0)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return Record(model, promptTokens, maxNewTokens, temperatureQ16, seed, Generator.StopsFor(model.Model.Config, stopAtBos), path, maxThreads, prefillChunk);
+    }
+
+    /// <summary>
     /// Runs <paramref name="promptTokens"/> and generates as <see cref="Generator.Run"/> does, recording the
     /// logits hash and token of every step. The chain is the same on every path, thread count, prompt batch size,
     /// weights source and machine. The key/value cache holds only the positions the run can reach.
     /// </summary>
+    /// <param name="stopTokens">The tokens that end the run, in any order; the receipt lists them ascending.</param>
     /// <param name="prefillChunk">Most prompt tokens per batch, 0 for the whole prompt (see <see cref="BudgetPlanner"/>).</param>
-    public static ReceiptChain Record(ReceiptModel model, int[] promptTokens, int maxNewTokens, int temperatureQ16 = 0, ulong seed = 0,
-        bool stopAtBos = true, IsaPath path = IsaPath.Scalar, int maxThreads = 1, int prefillChunk = 0)
+    public static ReceiptChain Record(ReceiptModel model, int[] promptTokens, int maxNewTokens, int temperatureQ16, ulong seed,
+        IReadOnlyList<int> stopTokens, IsaPath path = IsaPath.Scalar, int maxThreads = 1, int prefillChunk = 0)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxNewTokens, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(temperatureQ16);
         if ((temperatureQ16 > 0) != (seed != 0)) throw new ArgumentException("Sampling needs a nonzero seed, and greedy runs take seed 0.", nameof(seed));
-        var header = new ReceiptHeader(ReceiptFormat.Arithmetic, model.ModelSha256, model.TokenizerSha256, model.QuantizedSha256,
-            temperatureQ16, seed, stopAtBos, maxNewTokens, [.. promptTokens]);
+        ArgumentNullException.ThrowIfNull(stopTokens);
+        ModelConfig config = model.Model.Config;
+        int[] stops = StopTokens.Normalize(stopTokens);
+        if (stops.Any(t => t < 0 || t >= config.VocabSize)) throw new ArgumentException($"A stop token is outside the vocabulary of {config.VocabSize}.", nameof(stopTokens));
+        var header = new ReceiptHeader(config.Settings.Arithmetic, model.ModelSha256, model.TokenizerSha256, model.QuantizedSha256,
+            config.Settings, temperatureQ16, seed, stops, maxNewTokens, [.. promptTokens]);
         var hashes = new List<byte[]>();
-        int positions = Generator.PositionsNeeded(header.PromptTokens.Length, maxNewTokens, model.Model.Config.SeqLen);
+        int positions = Generator.PositionsNeeded(header.PromptTokens.Length, maxNewTokens, config.SeqLen);
         GenerationResult r = Generator.Run(new Transformer(model.Model, path, maxThreads, positions), header.PromptTokens, maxNewTokens,
-            new Sampler(temperatureQ16, seed), stopAtBos, onLogits: (_, logits) => hashes.Add(LogitsSha256(logits)), prefillChunk: prefillChunk);
-        return Build(header, r.Tokens, hashes, model.Model.Config.SeqLen);
+            new Sampler(temperatureQ16, seed), stops, onLogits: (_, logits) => hashes.Add(LogitsSha256(logits)), prefillChunk: prefillChunk);
+        return Build(header, r.Tokens, hashes, config.SeqLen);
     }
 
     /// <summary>SHA-256 of logits as little-endian int32, the same bytes Gate 2's logits hash covers.</summary>
@@ -84,10 +101,13 @@ public static class Recorder
         return new ReceiptChain(header, steps, new ReceiptEnd(steps.Length, ExpectedStop(header, tokens, seqLen)));
     }
 
+    /// <summary>How this run's format names stopping at a token.</summary>
+    internal static StopReason StopReasonFor(ReceiptHeader header) => header.Version == 1 ? StopReason.Bos : StopReason.StopToken;
+
     /// <summary>Why a run with these tokens stopped, in the order <see cref="Generator.Run"/> checks.</summary>
     internal static StopReason ExpectedStop(ReceiptHeader header, IReadOnlyList<int> tokens, int seqLen)
     {
-        if (header.StopAtBos && tokens.Count > 0 && tokens[^1] == Tokenizer.Bos) return StopReason.Bos;
+        if (tokens.Count > 0 && header.StopTokens.Contains(tokens[^1])) return StopReasonFor(header);
         if (tokens.Count >= header.MaxNewTokens) return StopReason.TokenLimit;
         if (header.PromptTokens.Length + tokens.Count - 1 >= seqLen) return StopReason.ContextFull;
         throw new InvalidOperationException("The run stopped for no reason the generator has.");

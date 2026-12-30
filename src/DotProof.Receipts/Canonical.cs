@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using DotProof.Model;
 
 namespace DotProof.Receipts;
 
@@ -64,6 +65,10 @@ internal sealed class Canonical
         foreach (int v in values) I32(v);
         return this;
     }
+
+    /// <summary>A model's settings: rotary base (int32), pair layout (one byte), ε (int64) and QK norm (one byte).</summary>
+    public Canonical Settings(ModelSettings s) =>
+        I32(s.RopeBase).U8(ModelSettings.LayoutCode(s.RopeLayout)).U64((ulong)s.NormEpsilonQ32).U8(s.QkNorm ? (byte)1 : (byte)0);
 
     public byte[] ToArray() => _ms.ToArray();
 
