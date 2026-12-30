@@ -48,9 +48,16 @@ public class Gate4Tests
     }
 
     [Fact]
+    public void Replays_from_tiles_give_the_run_s_logits_and_match_their_plans_exactly()
+    {
+        (ModelManifest m, MemoryTileStore store) = Synthetic.Value;
+        AllPass(Gate4Check.Replays(Gate4Check.Synthetic, m, store), 4 * (m.Config.Layers + 1));
+    }
+
+    [Fact]
     public void The_planner_fits_every_budget_from_its_minimum_and_refuses_the_rest()
     {
-        AllPass(Gate4Check.Planner(Gate4Check.Synthetic, Synthetic.Value.Manifest), 8);
+        AllPass(Gate4Check.Planner(Gate4Check.Synthetic, Synthetic.Value.Manifest), 10);
     }
 
     [Fact]
@@ -65,9 +72,9 @@ public class Gate4Tests
     {
         (ModelManifest m, MemoryTileStore store) = Synthetic.Value;
         var key = ReceiptSigningKey.Generate();
-        AllPass(Gate4Check.ReceiptsFromTiles(Gate4Check.Synthetic, m, store, key, 0, 0, Gate3Check.SyntheticGreedyHead), 6);
+        AllPass(Gate4Check.ReceiptsFromTiles(Gate4Check.Synthetic, m, store, key, 0, 0, Gate3Check.SyntheticGreedyHead), 7);
         AllPass(Gate4Check.ReceiptsFromTiles(Gate4Check.Synthetic, m, store, key, SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
-            Gate3Check.SyntheticSampledHead), 6);
+            Gate3Check.SyntheticSampledHead), 7);
     }
 
     [Fact]
@@ -77,9 +84,10 @@ public class Gate4Tests
         Gate4Subject s = Gate4Check.SyntheticSettings;
         AllPass(Gate4Check.Tiles(s, m, store, Gate4Check.SettingsManifestSha256, Gate4Check.SettingsTiles), 7);
         AllPass(Gate4Check.Plans(s, m, store, SyntheticSettingsCheck.GreedyLogitsSha256), 1 + 3 * (m.Config.Layers + 1));
+        AllPass(Gate4Check.Replays(s, m, store), 4 * (m.Config.Layers + 1));
         AllPass(Gate4Check.Manifests(s, m, store, ReceiptSigningKey.Generate()), 40);
         AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
-            Gate3Check.SettingsSampledHead), 6);
+            Gate3Check.SettingsSampledHead), 7);
     }
 
     [Fact]
@@ -266,6 +274,7 @@ public class Gate4Tests
         Assert.Equal(s.TileBytes, g.GetProperty("tile_bytes").GetInt32());
         AllPass(Gate4Check.Tiles(s, m, store, g.GetProperty("manifest_sha256").GetString(), g.GetProperty("tiles").GetInt32()), 7);
         AllPass(Gate4Check.Plans(s, m, store, null), 3 * (m.Config.Layers + 1));
-        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), FixedPoint.One, 42, null), 5);
+        AllPass(Gate4Check.Replays(s, m, store), 4 * (m.Config.Layers + 1));
+        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), FixedPoint.One, 42, null), 6);
     }
 }

@@ -68,10 +68,10 @@ public class Gate3Tests
     public void Every_tampered_receipt_is_rejected()
     {
         var results = Gate3Check.Tampered("sampled", Gate3Check.SyntheticSampled(IsaPath.Scalar), Gate3Check.Synthetic, ReceiptSigningKey.Generate()).ToList();
-        Assert.True(results.Count >= 37);
+        Assert.True(results.Count >= 40);
         Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
         results = Gate3Check.Tampered("settings", Gate3Check.SettingsSampled(IsaPath.Scalar), Gate3Check.SyntheticSettings, ReceiptSigningKey.Generate()).ToList();
-        Assert.True(results.Count >= 37);
+        Assert.True(results.Count >= 40);
         Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Detail}"));
     }
 

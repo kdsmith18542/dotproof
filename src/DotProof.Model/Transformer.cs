@@ -56,6 +56,7 @@ public sealed class Transformer
     private readonly int[] _keyCache;       // [layers, kvHeads, maxPositions, headSize], so a head reads one unbroken run
     private readonly int[] _valueCache;
     private readonly Scratch _scratch = new();
+    private int _rows;                      // rows of the last batch whose final activations are still in _x
     private int[] _x = [], _xn = [], _q = [], _k = [], _v = [], _att = [], _o = [], _h1 = [], _h3 = [], _scores = [], _probs = [];
 
     /// <param name="maxPositions">Positions the key/value cache holds, 1 to the context length; 0 means the context length.</param>
@@ -79,7 +80,8 @@ public sealed class Transformer
     /// Runs <paramref name="tokens"/> at positions <paramref name="position"/>, <paramref name="position"/> + 1, ...
     /// (every earlier position must already have run) and writes the last token's logits, Q16.16, to
     /// <paramref name="logits"/> (vocab size). An empty <paramref name="logits"/> skips the final norm and the
-    /// classifier, for the parts of a prompt whose logits nobody reads.
+    /// classifier, for the parts of a prompt whose logits nobody reads; <see cref="BatchLogits"/> can still compute any
+    /// of them until the next call.
     /// </summary>
     public void Forward(ReadOnlySpan<int> tokens, int position, Span<int> logits)
     {
@@ -89,6 +91,7 @@ public sealed class Transformer
             throw new ArgumentOutOfRangeException(nameof(position), MaxPositions == _c.SeqLen ? "Past the model's context length." : $"Past the {MaxPositions} positions this transformer holds.");
         if (!logits.IsEmpty && logits.Length != _c.VocabSize) throw new ArgumentException("Logits length differs from the vocabulary.", nameof(logits));
         Ensure(m);
+        _rows = 0; // nothing to read until this batch is done
 
         Span<int> x = _x.AsSpan(0, m * dim);
         QuantMatrix emb = Weights.Embedding;
@@ -145,10 +148,23 @@ public sealed class Transformer
             AddInPlace(x, o);
         }
 
-        if (logits.IsEmpty) return;
-        Span<int> last = xn[..dim];
-        RmsNorm.Apply(x.Slice((m - 1) * dim, dim), Weights.FinalNorm, _c.Settings.NormEpsilonQ32, last);
-        Apply(Weights.Classifier, last, logits, 1);
+        _rows = m;
+        if (!logits.IsEmpty) BatchLogits(m - 1, logits);
+    }
+
+    /// <summary>
+    /// Writes to <paramref name="logits"/> (vocab size) the logits, Q16.16, of token <paramref name="row"/> of the last
+    /// <see cref="Forward"/> batch: what <see cref="Forward"/> would have given had the batch ended there. A verifier
+    /// reads a whole batch this way with room for one row of logits.
+    /// </summary>
+    public void BatchLogits(int row, Span<int> logits)
+    {
+        int dim = _c.Dim;
+        if ((uint)row >= (uint)_rows) throw new ArgumentOutOfRangeException(nameof(row), $"The last batch has {_rows} token(s).");
+        if (logits.Length != _c.VocabSize) throw new ArgumentException("Logits length differs from the vocabulary.", nameof(logits));
+        Span<int> normed = _xn.AsSpan(0, dim);
+        RmsNorm.Apply(_x.AsSpan(row * dim, dim), Weights.FinalNorm, _c.Settings.NormEpsilonQ32, normed);
+        Apply(Weights.Classifier, normed, logits, 1);
     }
 
     /// <summary>

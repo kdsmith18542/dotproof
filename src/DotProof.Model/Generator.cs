@@ -157,4 +157,39 @@ public static class Generator
         }
         return new GenerationResult(promptTokens, [.. generated], Convert.ToHexStringLower(hash.GetHashAndReset()));
     }
+
+    /// <summary>Tokens per batch <see cref="Replay"/> uses when nothing else sets it. Larger batches are hardly faster and hold more activations.</summary>
+    public const int ReplayBatch = 128;
+
+    /// <summary>
+    /// Runs a prompt and tokens that are already known, in batches, and passes the logits each generated token was
+    /// picked from to <paramref name="onLogits"/> in order: step i's are those after the prompt and the first i
+    /// generated tokens, the same bits <see cref="Run"/> gives when it generates the same tokens. The last generated
+    /// token is never run, as in <see cref="Run"/>, and nothing here checks that the model would pick these tokens.
+    /// </summary>
+    /// <param name="generated">The generated tokens, at least one. With the prompt, all but the last must fit in the transformer's positions.</param>
+    /// <param name="batch">Most tokens per forward pass, the prompt's included; 0 means <see cref="ReplayBatch"/>. Doesn't change the bits.</param>
+    /// <param name="onLogits">Called with the step and its logits, which are valid only during the call; returning false ends the replay.</param>
+    public static void Replay(Transformer model, IReadOnlyList<int> promptTokens, IReadOnlyList<int> generated, int batch, Func<int, ReadOnlySpan<int>, bool> onLogits)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(onLogits);
+        ArgumentOutOfRangeException.ThrowIfNegative(batch);
+        if (promptTokens.Count == 0) throw new ArgumentException("The prompt needs at least one token.", nameof(promptTokens));
+        if (generated.Count == 0) throw new ArgumentException("There is no generated token.", nameof(generated));
+        int[] tokens = [.. promptTokens, .. generated.Take(generated.Count - 1)];
+        int first = promptTokens.Count - 1; // the position step 0's logits come from
+        if (batch == 0) batch = ReplayBatch;
+        var logits = new int[model.Config.VocabSize];
+        for (int p = 0, n; p < tokens.Length; p += n)
+        {
+            n = Math.Min(batch, tokens.Length - p);
+            model.Forward(tokens.AsSpan(p, n), p, Span<int>.Empty);
+            for (int row = Math.Max(0, first - p); row < n; row++)
+            {
+                model.BatchLogits(row, logits);
+                if (!onLogits(p + row - first, logits)) return;
+            }
+        }
+    }
 }
