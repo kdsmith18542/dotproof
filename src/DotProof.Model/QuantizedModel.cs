@@ -32,6 +32,30 @@ public sealed class QuantMatrix
         }
         return new QuantMatrix(rows, cols, values, scales);
     }
+
+    /// <summary>Quantizes a two-dimensional BF16 or F32 tensor, reading as many rows at a time as fit in 1 MiB of float32 (at least one).</summary>
+    public static QuantMatrix FromSafetensors(SafetensorsFile file, SafetensorsTensor tensor)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(tensor);
+        if (tensor.Shape.Count != 2 || tensor.Shape.Any(d => d is < 1 or > int.MaxValue) || tensor.Shape[0] * tensor.Shape[1] > Array.MaxLength)
+            throw new InvalidDataException($"{tensor.Name} is not a matrix that fits in one array.");
+        int rows = (int)tensor.Shape[0], cols = (int)tensor.Shape[1], batch = Math.Clamp((1 << 18) / cols, 1, rows);
+        var values = new sbyte[rows * cols];
+        var scales = new long[rows];
+        var bits = new uint[batch * cols];
+        return QuantizedModel.Named(tensor, () =>
+        {
+            for (int first = 0; first < rows; first += batch)
+            {
+                int n = Math.Min(batch, rows - first);
+                file.ReadFloatBits(tensor, (long)first * cols, bits.AsSpan(0, n * cols));
+                for (int r = first; r < first + n; r++)
+                    scales[r] = ExactQuant.QuantizeRow(bits.AsSpan((r - first) * cols, cols), values.AsSpan(r * cols, cols));
+            }
+            return new QuantMatrix(rows, cols, values, scales);
+        });
+    }
 }
 
 /// <summary>One transformer block's weights.</summary>
@@ -86,6 +110,53 @@ public sealed class QuantizedModel : IModelWeights
         QuantMatrix embedding = QuantMatrix.FromFloatBits(ck.TokenEmbedding, c.VocabSize, dim);
         QuantMatrix classifier = c.SharedClassifier ? embedding : QuantMatrix.FromFloatBits(ck.Classifier, c.VocabSize, dim);
         return new QuantizedModel(c, embedding, layers, Gains(ck.RmsFinal), classifier);
+    }
+
+    /// <summary>
+    /// Quantizes a Hugging Face Llama from its safetensors file, reading a few rows at a time, so the float weights are
+    /// never in memory together. The same weights and settings give the same integer model, and so the same hash, as
+    /// <see cref="FromCheckpoint"/>.
+    /// </summary>
+    /// <param name="config">The shape and settings, from <see cref="HuggingFaceLlama.ParseConfig"/>.</param>
+    public static QuantizedModel FromSafetensors(SafetensorsFile file, ModelConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(config);
+        if (config.Problem() is string configProblem) throw new ArgumentException($"Unsupported config: {configProblem}.", nameof(config));
+        // Checked before any weight is read, so a wrong file fails at once.
+        if (HuggingFaceLlama.Problem(file, config) is string problem) throw new InvalidDataException($"The file doesn't match the config: {problem}.");
+
+        // The names come in the order the parts below are read.
+        using IEnumerator<(string Name, long[] Shape)> names = HuggingFaceLlama.Tensors(config).GetEnumerator();
+        SafetensorsTensor Next() => names.MoveNext() ? file.Tensors[names.Current.Name] : throw new InvalidOperationException("Ran out of tensors.");
+        QuantMatrix Matrix() => QuantMatrix.FromSafetensors(file, Next());
+        int[] Norm()
+        {
+            SafetensorsTensor t = Next();
+            var bits = new uint[config.Dim];
+            file.ReadFloatBits(t, 0, bits);
+            return Named(t, () => Gains(bits));
+        }
+
+        QuantMatrix embedding = Matrix();
+        var layers = new QuantLayer[config.Layers];
+        for (int l = 0; l < layers.Length; l++)
+            layers[l] = new QuantLayer(Norm(), Matrix(), Matrix(), Matrix(), Matrix(), Norm(), Matrix(), Matrix(), Matrix());
+        int[] finalNorm = Norm();
+        return new QuantizedModel(config, embedding, layers, finalNorm, config.SharedClassifier ? embedding : Matrix());
+    }
+
+    // Says which tensor a bad value was in.
+    internal static T Named<T>(SafetensorsTensor tensor, Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (InvalidDataException e)
+        {
+            throw new InvalidDataException($"{tensor.Name}: {e.Message}", e);
+        }
     }
 
     private static int[] Gains(ReadOnlySpan<uint> bits)

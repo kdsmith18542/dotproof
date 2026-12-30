@@ -1,0 +1,164 @@
+using System.Text.Json;
+using DotProof.Kernels;
+
+namespace DotProof.Model;
+
+/// <summary>
+/// A Llama model as Hugging Face publishes it: the shape and settings come from config.json, the weights from a
+/// safetensors file.
+/// </summary>
+/// <param name="Config">The shape and settings. The rotary layout is always <see cref="RopeLayout.Half"/>, the one Hugging Face's Llama files are written for.</param>
+/// <param name="StopTokens">config.json's eos_token_id, ascending; empty if it has none.</param>
+public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> StopTokens)
+{
+    /// <summary>
+    /// Reads config.json. Anything that would change the results and that DotProof doesn't do is refused, never ignored:
+    /// another model type or activation, biases, scaled rotary frequencies, a separate head size, quantized weights.
+    /// Fields left out take the defaults Hugging Face's Llama has. Fields that don't affect the results are ignored.
+    /// </summary>
+    public static HuggingFaceLlama ParseConfig(ReadOnlyMemory<byte> json)
+    {
+        using JsonDocument doc = StrictJson.Parse(json, "config", maxDepth: 64);
+        // A null means the same as leaving the field out.
+        Dictionary<string, JsonElement> f = StrictJson.Properties(doc.RootElement, "config")
+            .Where(p => p.Value.ValueKind != JsonValueKind.Null).ToDictionary(p => p.Name, p => p.Value);
+
+        if (Text(f, "model_type") != "llama") throw new InvalidDataException($"config: model_type is {Raw(f, "model_type")}; only \"llama\" is supported.");
+        if (f.ContainsKey("hidden_act") && Text(f, "hidden_act") != "silu") throw new InvalidDataException($"config: hidden_act is {Raw(f, "hidden_act")}; only \"silu\" is supported.");
+        foreach (string flag in new[] { "attention_bias", "mlp_bias", "rope_interleaved" })
+            if (Flag(f, flag)) throw new InvalidDataException($"config: {flag} is not supported.");
+        if (f.ContainsKey("quantization_config")) throw new InvalidDataException("config: quantized checkpoints are not supported; use the float weights.");
+
+        int dim = Int(f, "hidden_size"), heads = Int(f, "num_attention_heads");
+        int kvHeads = f.ContainsKey("num_key_value_heads") ? Int(f, "num_key_value_heads") : heads;
+        var settings = new ModelSettings(RopeBase(f), RopeLayout.Half, Epsilon(f));
+        var config = new ModelConfig(dim, Int(f, "intermediate_size"), Int(f, "num_hidden_layers"), heads, kvHeads,
+            Int(f, "vocab_size"), Int(f, "max_position_embeddings"), Flag(f, "tie_word_embeddings"))
+        {
+            Settings = settings,
+        };
+        if (config.Problem() is string problem) throw new InvalidDataException($"config: {problem}.");
+        if (f.ContainsKey("head_dim") && Int(f, "head_dim") != config.HeadSize)
+            throw new InvalidDataException($"config: head_dim is {Raw(f, "head_dim")}; only hidden_size / num_attention_heads ({config.HeadSize}) is supported.");
+
+        int[] stops = Stops(f);
+        if (stops.Any(t => t < 0 || t >= config.VocabSize)) throw new InvalidDataException($"config: eos_token_id is outside the vocabulary of {config.VocabSize}.");
+        return new HuggingFaceLlama(config, stops);
+    }
+
+    /// <summary>
+    /// The model's tensors by file name, in the order <see cref="TileLayout.Tensors"/> lists them. The classifier is
+    /// left out when the model shares it with the embedding.
+    /// </summary>
+    public static IEnumerable<(string Name, long[] Shape)> Tensors(ModelConfig c)
+    {
+        long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
+        yield return ("model.embed_tokens.weight", [c.VocabSize, dim]);
+        for (int l = 0; l < c.Layers; l++)
+        {
+            string p = $"model.layers.{l}.";
+            yield return (p + "input_layernorm.weight", [dim]);
+            yield return (p + "self_attn.q_proj.weight", [dim, dim]);
+            yield return (p + "self_attn.k_proj.weight", [kv, dim]);
+            yield return (p + "self_attn.v_proj.weight", [kv, dim]);
+            yield return (p + "self_attn.o_proj.weight", [dim, dim]);
+            yield return (p + "post_attention_layernorm.weight", [dim]);
+            yield return (p + "mlp.gate_proj.weight", [hid, dim]);
+            yield return (p + "mlp.down_proj.weight", [dim, hid]);
+            yield return (p + "mlp.up_proj.weight", [hid, dim]);
+        }
+        yield return ("model.norm.weight", [dim]);
+        if (!c.SharedClassifier) yield return ("lm_head.weight", [c.VocabSize, dim]);
+    }
+
+    /// <summary>
+    /// Why <paramref name="file"/> doesn't hold exactly this model, or null: every tensor must be there with its shape and
+    /// a supported type, and nothing else may be, because an extra tensor (a bias, say) means the model computes something
+    /// DotProof wouldn't. The one exception is rotary_emb.inv_freq, which old files store and the rotary base determines.
+    /// </summary>
+    public static string? Problem(SafetensorsFile file, ModelConfig c)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(c);
+        var known = new HashSet<string>();
+        foreach ((string name, long[] shape) in Tensors(c))
+        {
+            if (!file.Tensors.TryGetValue(name, out SafetensorsTensor? t)) return $"{name} is missing";
+            if (!t.Shape.SequenceEqual(shape)) return $"{name} has shape [{string.Join(", ", t.Shape)}]; the config needs [{string.Join(", ", shape)}]";
+            if (t.DType is not ("BF16" or "F32")) return $"{name} is {t.DType}; only BF16 and F32 weights are supported";
+            known.Add(name);
+        }
+        string? extra = file.Tensors.Keys.Where(n => !known.Contains(n) && !n.EndsWith(".rotary_emb.inv_freq", StringComparison.Ordinal)).Order(StringComparer.Ordinal).FirstOrDefault();
+        return extra is null ? null : $"{extra} is not part of the model the config describes";
+    }
+
+    // rope_theta, or the same field inside rope_parameters, where newer configs keep it.
+    private static int RopeBase(Dictionary<string, JsonElement> f)
+    {
+        int? theta = f.ContainsKey("rope_theta") ? WholeNumber(f, "rope_theta") : null;
+        foreach (string name in new[] { "rope_scaling", "rope_parameters" })
+        {
+            if (!f.TryGetValue(name, out JsonElement value)) continue;
+            var rope = StrictJson.Properties(value, name).Where(p => p.Value.ValueKind != JsonValueKind.Null).ToDictionary(p => p.Name, p => p.Value);
+            foreach (string field in rope.Keys)
+            {
+                switch (field)
+                {
+                    case "type" or "rope_type" when Text(rope, field) == "default":
+                        break;
+                    case "rope_theta":
+                        int inner = WholeNumber(rope, field);
+                        if (theta is int outer && outer != inner) throw new InvalidDataException($"config: rope_theta is both {outer} and {inner}.");
+                        theta = inner;
+                        break;
+                    default:
+                        throw new InvalidDataException($"config: {name} has {field} {Raw(rope, field)}; scaled rotary embeddings are not supported.");
+                }
+            }
+        }
+        return theta ?? 10_000;
+    }
+
+    private static long Epsilon(Dictionary<string, JsonElement> f)
+    {
+        if (!f.TryGetValue("rms_norm_eps", out JsonElement e) || e.ValueKind != JsonValueKind.Number || !e.TryGetDouble(out double eps) || !(eps >= 0 && eps < 1))
+            throw new InvalidDataException("config: rms_norm_eps must be a number from 0 up to 1.");
+        return RmsNorm.EpsilonToQ32(eps);
+    }
+
+    private static int[] Stops(Dictionary<string, JsonElement> f)
+    {
+        if (!f.TryGetValue("eos_token_id", out JsonElement e)) return [];
+        var ids = new List<int>();
+        foreach (JsonElement t in e.ValueKind == JsonValueKind.Array ? e.EnumerateArray().ToArray() : [e])
+            ids.Add(t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out int id) ? id : throw new InvalidDataException("config: eos_token_id must be a token id or a list of them."));
+        return Model.StopTokens.Normalize(ids);
+    }
+
+    private static int Int(Dictionary<string, JsonElement> f, string name) =>
+        f.TryGetValue(name, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)
+            ? n : throw new InvalidDataException($"config: {name} is {Raw(f, name)}; it must be a 32-bit whole number.");
+
+    // Configs write the rotary base as 10000, 10000.0 or 1e4.
+    private static int WholeNumber(Dictionary<string, JsonElement> f, string name) =>
+        f[name].ValueKind == JsonValueKind.Number && f[name].TryGetDouble(out double d) && d is >= 0 and <= int.MaxValue && d == Math.Floor(d)
+            ? (int)d : throw new InvalidDataException($"config: {name} is {Raw(f, name)}; only a whole number is supported.");
+
+    private static bool Flag(Dictionary<string, JsonElement> f, string name) =>
+        f.TryGetValue(name, out JsonElement v) && v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new InvalidDataException($"config: {name} is {Raw(f, name)}; it must be true or false."),
+        };
+
+    private static string? Text(Dictionary<string, JsonElement> f, string name) => f.TryGetValue(name, out JsonElement v) ? StrictJson.Text(v) : null;
+
+    // A field as written, for error messages, cut short because the file may hold anything.
+    private static string Raw(Dictionary<string, JsonElement> f, string name)
+    {
+        if (!f.TryGetValue(name, out JsonElement v)) return "missing";
+        string raw = v.GetRawText();
+        return raw.Length <= 40 ? raw : raw[..40] + "...";
+    }
+}
