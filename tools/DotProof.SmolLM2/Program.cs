@@ -100,7 +100,7 @@ var key = ReceiptSigningKey.Generate();
 SealedReceipt receipt = ReceiptFile.Read(ReceiptFile.Write(key.Seal(chain)));
 clock.Restart();
 VerifyResult verified = Verifier.Verify(receipt, new VerifyOptions([key.PublicKey], model, ReplayMode.Full, null, supported[^1], threads));
-Check("sealed receipt, full replay", verified.Passed, $"verified in {clock.Elapsed.TotalSeconds:F1} s", verified.FirstFailure?.Detail ?? "");
+Check("sealed receipt, full replay", verified.Passed, $"verified in {clock.Elapsed.TotalSeconds:F2} s, {chain.Steps.Count / clock.Elapsed.TotalSeconds:F1} tokens/s", verified.FirstFailure?.Detail ?? "");
 if (options.Value("--receipt-out") is string outDir)
 {
     Directory.CreateDirectory(outDir);

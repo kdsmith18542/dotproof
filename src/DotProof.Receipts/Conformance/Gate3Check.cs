@@ -79,6 +79,8 @@ public static class Gate3Check
         {
             ("verify, chain and seal only", new VerifyOptions(trusted, Replay: ReplayMode.None)),
             ($"verify, full replay on {paths[^1]}", new VerifyOptions(trusted, model, ReplayMode.Full, Path: paths[^1])),
+            ("verify, full replay on Scalar, one token at a time", new VerifyOptions(trusted, model, ReplayMode.Full, PrefillChunk: 1)),
+            ($"verify, full replay on {paths[^1]}, 4 threads, batches of 7", new VerifyOptions(trusted, model, ReplayMode.Full, Path: paths[^1], MaxThreads: 4, PrefillChunk: 7)),
             ("verify, steps 0, middle and last", new VerifyOptions(trusted, model, ReplayMode.Steps,
                 [0, reference.Steps.Count / 2, reference.Steps.Count - 1], paths[^1])),
         })
@@ -112,6 +114,9 @@ public static class Gate3Check
         ReceiptStep[] swapped = Steps();
         (swapped[0], swapped[1]) = (swapped[1] with { Index = 0, Position = swapped[0].Position }, swapped[0] with { Index = 1, Position = swapped[1].Position });
 
+        // A lie that is honest everywhere else: every step after the false token is computed from it, as a real run would go on.
+        ReceiptChain wentOn = Forge(model, honest, mid, changedToken[mid].Token);
+
         // A receipt that names other settings, with the arithmetic name that goes with them.
         SealedReceipt Resettle(ModelSettings s) => key.Seal(With(Steps(), header: h with { Settings = s, Arithmetic = s.Arithmetic }));
         string otherArithmetic = h.Arithmetic == ModelSettings.Int1 ? ModelSettings.Int2 : ModelSettings.Int1;
@@ -123,6 +128,9 @@ public static class Gate3Check
             ("token changed and resealed by an untrusted key", other.Seal(With(changedToken)), Full()),
             ("token changed and resealed by the trusted key (a lying signer)", key.Seal(With(changedToken)), Full()),
             ("token changed, trusted reseal, only that step rechecked", key.Seal(With(changedToken)), Spot(mid)),
+            ("token changed and every later step computed from it, trusted reseal", key.Seal(wentOn), Full()),
+            ("token changed and every later step computed from it, trusted reseal, one token at a time", key.Seal(wentOn), Full() with { PrefillChunk = 1 }),
+            ("token changed and every later step computed from it, trusted reseal, only that step rechecked", key.Seal(wentOn), Spot(mid)),
             ("logits hash changed, trusted reseal", key.Seal(With(changedLogits)), Full()),
             ("logits hash changed, trusted reseal, only that step rechecked", key.Seal(With(changedLogits)), Spot(mid)),
             ("last step dropped, trusted reseal", key.Seal(With(dropped, new ReceiptEnd(dropped.Length, honest.End.Reason))), Full()),
@@ -181,6 +189,35 @@ public static class Gate3Check
         VerifyOptions Full() => new(trusted, model, ReplayMode.Full);
         VerifyOptions Spot(int step) => new(trusted, model, ReplayMode.Steps, [step]);
         VerifyOptions None() => new(trusted, Replay: ReplayMode.None);
+    }
+
+    /// <summary>
+    /// The receipt a lying signer would write by taking <paramref name="token"/> at step <paramref name="at"/> instead of
+    /// the model's pick and then running on honestly from it. Its structure is that of a real run, and only step
+    /// <paramref name="at"/> is false.
+    /// </summary>
+    public static ReceiptChain Forge(ReceiptModel model, ReceiptChain honest, int at, int token)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(honest);
+        ReceiptHeader h = honest.Header;
+        ModelConfig c = model.Model.Config;
+        var transformer = new Transformer(model.Model, Int8MatMul.SupportedPaths().Last());
+        var sampler = new Sampler(h.TemperatureQ16, h.Seed);
+        var logits = new int[c.VocabSize];
+        var tokens = new List<int>();
+        var hashes = new List<byte[]>();
+        transformer.Forward(h.PromptTokens, 0, logits);
+        while (true)
+        {
+            hashes.Add(Recorder.LogitsSha256(logits));
+            int pick = sampler.Next(logits);
+            tokens.Add(tokens.Count == at ? token : pick);
+            int position = h.PromptTokens.Length + tokens.Count - 1;
+            if (h.StopTokens.Contains(tokens[^1]) || tokens.Count >= h.MaxNewTokens || position >= c.SeqLen) break;
+            transformer.Forward([tokens[^1]], position, logits);
+        }
+        return Recorder.Build(h, tokens, hashes, c.SeqLen);
     }
 
     private static byte[] Flip(byte[] b, int index)

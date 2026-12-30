@@ -5,7 +5,11 @@ namespace DotProof.Model;
 /// <param name="MaxNewTokens">Most tokens to generate (at least 1).</param>
 /// <param name="Sampling">True if a temperature above 0 is used; the sampler then needs two vocabulary-sized buffers.</param>
 /// <param name="MaxThreads">Threads the transformer may use; attention holds its own scores and probabilities for each (see <see cref="Transformer.AttentionThreads"/>).</param>
-public sealed record RunShape(int PromptTokens, int MaxNewTokens, bool Sampling = false, int MaxThreads = 1);
+/// <param name="Replay">
+/// True for a verifier's full replay of a receipt with <paramref name="MaxNewTokens"/> steps. Its generated tokens are
+/// known, so they run in batches with the prompt (see <see cref="Generator.Replay"/>): the same multiply-adds in fewer forward passes.
+/// </param>
+public sealed record RunShape(int PromptTokens, int MaxNewTokens, bool Sampling = false, int MaxThreads = 1, bool Replay = false);
 
 /// <summary>Limits a plan has to keep to.</summary>
 /// <param name="MemoryBytes">Most bytes of weights and buffers to hold at once (see <see cref="MemoryUse"/> for what counts).</param>
@@ -36,7 +40,8 @@ public sealed record MemoryUse(
 /// </summary>
 /// <param name="Fits">Whether the run fits the budget. If not, <paramref name="Reason"/> says why and the other numbers are for the smallest plan.</param>
 /// <param name="MinimumBytes">The least memory any plan for this run needs (no resident layers, one prompt token per batch).</param>
-/// <param name="ForwardCalls">Forward passes the longest run makes: one per prompt batch and one per generated token after the first.</param>
+/// <param name="PrefillChunk">Prompt tokens per batch; for a replay, tokens per batch, generated ones included.</param>
+/// <param name="ForwardCalls">Forward passes the longest run makes: one per prompt batch and one per generated token after the first, or for a replay one per batch.</param>
 /// <param name="RunBytesRead">Bytes read from the tile store to set up and run the longest run.</param>
 /// <param name="RunTilesRead">Tiles read to set up and run the longest run.</param>
 /// <param name="CheckBytesRead">Bytes read by one full check of the tiles (<see cref="TiledWeights.Sha256"/>), which recording and verifying a receipt do once.</param>
@@ -59,7 +64,8 @@ public sealed record BudgetPlan(
 /// <para>
 /// The planner keeps as many layers in memory as fit, because every layer not kept is read from the store again on
 /// each forward pass (unless only one is streamed). With the layers settled, it runs as many prompt tokens per batch
-/// as fit, since activation buffers grow with the batch. The key/value cache holds only the positions the run can
+/// as fit, since activation buffers grow with the batch. For a verifier's replay (<see cref="RunShape.Replay"/>) a batch
+/// can take generated tokens too, up to <see cref="Generator.ReplayBatch"/>. The key/value cache holds only the positions the run can
 /// reach (<see cref="Generator.PositionsNeeded"/>).
 /// </para>
 /// <para>
@@ -95,7 +101,7 @@ public static class BudgetPlanner
         for (int resident = c.Layers; resident >= 0; resident--)
         {
             if (Memory(c, tileBytes, run, resident, 1).Total > budget.MemoryBytes) continue;
-            int lo = 1, hi = p;
+            int lo = 1, hi = run.Replay ? Math.Min(BatchableTokens(c, run), Generator.ReplayBatch) : p;
             while (lo < hi)
             {
                 int mid = lo + (hi - lo + 1) / 2;
@@ -132,11 +138,15 @@ public static class BudgetPlanner
         return Describe(c, manifest.TileBytes, run, new Budget(long.MaxValue), residentLayers, prefillChunk, true, "as chosen", minimum);
     }
 
-    /// <summary>Exactly what a run holds with this many resident layers and this prompt batch size.</summary>
+    // Tokens known before the run starts, which are the ones that can share a batch.
+    private static int BatchableTokens(ModelConfig c, RunShape run) =>
+        run.Replay ? Generator.PositionsNeeded(run.PromptTokens, run.MaxNewTokens, c.SeqLen) : run.PromptTokens;
+
+    /// <summary>Exactly what a run holds with this many resident layers and this batch size.</summary>
     public static MemoryUse Memory(ModelConfig c, int tileBytes, RunShape run, int residentLayers, int prefillChunk)
     {
         int positions = Generator.PositionsNeeded(run.PromptTokens, run.MaxNewTokens, c.SeqLen);
-        int m = Math.Clamp(prefillChunk, 1, Math.Max(1, run.PromptTokens)); // rows in the largest batch
+        int m = Math.Clamp(prefillChunk, 1, Math.Max(1, BatchableTokens(c, run))); // rows in the largest batch
         long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim, vocab = c.VocabSize;
         long matrix = vocab * dim + 8 * vocab;
         long layer = TileLayout.LayerBytes(c);
@@ -185,8 +195,9 @@ public static class BudgetPlanner
     {
         int p = run.PromptTokens;
         int steps = Math.Max(1, Steps(c, run));
-        chunk = Math.Clamp(chunk, 1, p);
-        long calls = (p + chunk - 1) / chunk + steps - 1;
+        int known = BatchableTokens(c, run);
+        chunk = Math.Clamp(chunk, 1, known);
+        long calls = (known + chunk - 1) / chunk + (run.Replay ? 0 : steps - 1);
         (long matMul, long attention, _) = Macs(c, p, steps);
 
         // Store reads: the always-resident tensors and resident layers once, then the streamed layers.

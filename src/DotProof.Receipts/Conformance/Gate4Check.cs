@@ -152,6 +152,56 @@ public static class Gate4Check
     }
 
     /// <summary>
+    /// Replays the subject's greedy run from tiles, as a verifier does (<see cref="Generator.Replay"/>), with every number
+    /// of resident layers and several batch sizes, and checks each step's logits against the run from memory and the
+    /// memory, multiply-adds and store reads against the plan.
+    /// </summary>
+    public static IEnumerable<Gate4Result> Replays(Gate4Subject s, ModelManifest m, ITileStore store)
+    {
+        string label = s.Label;
+        ModelConfig c = m.Config;
+        IsaPath[] paths = [.. Int8MatMul.SupportedPaths()];
+        var expected = new List<byte[]>();
+        int positions = Generator.PositionsNeeded(s.Prompt.Length, s.Steps, c.SeqLen);
+        int[] generated = Generator.Run(new Transformer(s.Model, paths[^1], 1, positions), s.Prompt, s.Steps, new Sampler(), stopAtBos: false,
+            onLogits: (_, logits) => expected.Add(Recorder.LogitsSha256(logits))).Tokens;
+        int k = 0;
+        for (int resident = 0; resident <= c.Layers; resident++)
+        {
+            // Batches that end inside the prompt, just past it, and nowhere before the end.
+            foreach (int batch in new[] { 1, 3, s.Prompt.Length + 1, positions })
+            {
+                IsaPath path = paths[k % paths.Length];
+                int threads = k % 5 == 4 ? 4 : 1;
+                k++;
+                BudgetPlan plan = BudgetPlanner.PlanFor(m, new RunShape(s.Prompt.Length, generated.Length, MaxThreads: threads, Replay: true), resident, batch);
+                var weights = new TiledWeights(m, store, resident);
+                var t = new Transformer(weights, path, threads, plan.Positions);
+                int next = 0;
+                bool same = true;
+                Generator.Replay(t, s.Prompt, generated, batch, (i, logits) =>
+                {
+                    same &= i == next && i < expected.Count && Recorder.LogitsSha256(logits).AsSpan().SequenceEqual(expected[i]);
+                    next++;
+                    return true;
+                });
+
+                var wrong = new List<string>();
+                if (!same || next != expected.Count) wrong.Add($"logits DIFFER from the run ({next} of {expected.Count} steps seen)");
+                if (weights.WeightBytes != plan.Memory.Weights) wrong.Add($"weights hold {weights.WeightBytes} bytes, predicted {plan.Memory.Weights}");
+                if (t.BufferBytes != plan.Memory.Transformer) wrong.Add($"buffers hold {t.BufferBytes} bytes, predicted {plan.Memory.Transformer}");
+                if (t.MatMulMacs != plan.MatMulMacs || t.AttentionMacs != plan.AttentionMacs)
+                    wrong.Add($"{t.MatMulMacs}+{t.AttentionMacs} multiply-adds, predicted {plan.MatMulMacs}+{plan.AttentionMacs}");
+                if (weights.BytesRead != plan.RunBytesRead || weights.TilesRead != plan.RunTilesRead)
+                    wrong.Add($"read {weights.TilesRead} tiles ({weights.BytesRead} bytes), predicted {plan.RunTilesRead} ({plan.RunBytesRead})");
+                yield return new($"{label}: replay, {resident} of {c.Layers} layers resident, batches of {batch}, {path}{(threads > 1 ? $", {threads} threads" : "")}",
+                    wrong.Count == 0,
+                    wrong.Count == 0 ? $"same logits; {plan.Memory.Total} bytes, {plan.TotalMacs} multiply-adds, {plan.ForwardCalls} forward passes, {plan.RunBytesRead} bytes read, as predicted" : string.Join("; ", wrong));
+            }
+        }
+    }
+
+    /// <summary>
     /// The planner fits every budget from its stated minimum up, never goes over, keeps as many layers resident and
     /// prompt batches as large as the budget allows, refuses budgets below the minimum and runs over a multiply-add
     /// limit, and spot checks stay within their multiply-add budget.
@@ -175,27 +225,12 @@ public static class Gate4Check
         bool fullOk = unlimited.Fits && unlimited.ResidentLayers == c.Layers && unlimited.PrefillChunk == p && unlimited.Memory.Total == full;
         yield return new($"{label}: plan with no limit", fullOk, fullOk ? $"{full} bytes: every layer resident, the whole prompt at once" : $"{unlimited.ResidentLayers} resident, batches of {unlimited.PrefillChunk}");
 
-        // Budgets from the minimum to everything, and a few bytes either side of each layer's threshold.
-        var budgets = new SortedSet<long>();
-        for (int i = 0; i <= 16; i++) budgets.Add(minimum + (full - minimum) * i / 16);
-        for (int r = 0; r <= c.Layers; r++)
-            foreach (long d in new long[] { -1, 0, 1 })
-                if (Need(r, 1) + d >= minimum) budgets.Add(Need(r, 1) + d);
-        var problems = new List<string>();
-        int lastResident = -1;
-        foreach (long b in budgets)
-        {
-            BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(b));
-            if (!plan.Fits) { problems.Add($"{b}: does not fit"); continue; }
-            if (plan.Memory.Total > b) problems.Add($"{b}: plans {plan.Memory.Total} bytes");
-            if (plan.ResidentLayers < c.Layers && Need(plan.ResidentLayers + 1, 1) <= b) problems.Add($"{b}: another layer would fit");
-            if (plan.PrefillChunk < p && Need(plan.ResidentLayers, plan.PrefillChunk + 1) <= b) problems.Add($"{b}: a larger prompt batch would fit");
-            if (plan.ResidentLayers < lastResident) problems.Add($"{b}: fewer layers than a smaller budget");
-            if (plan.Memory != BudgetPlanner.Memory(c, m.TileBytes, run, plan.ResidentLayers, plan.PrefillChunk)) problems.Add($"{b}: memory breakdown differs");
-            lastResident = plan.ResidentLayers;
-        }
-        yield return new($"{label}: {budgets.Count} budgets from {minimum} to {full} bytes", problems.Count == 0,
-            problems.Count == 0 ? "each fits, stays within budget, and keeps the most layers and the largest prompt batch it can" : string.Join("; ", problems.Take(4)));
+        yield return Budgets(label, m, run, p);
+        // A verifier's replay needs no more than the run did at the least, and can batch the generated tokens too.
+        RunShape replay = run with { Replay = true };
+        long replayMinimum = BudgetPlanner.Memory(c, m.TileBytes, replay, 0, 1).Total;
+        yield return new($"{label}: a replay's minimum budget", replayMinimum == minimum, $"{replayMinimum} bytes; the run's is {minimum}");
+        yield return Budgets($"{label}, replay", m, replay, Math.Min(Generator.ReplayBatch, Generator.PositionsNeeded(p, run.MaxNewTokens, c.SeqLen)));
 
         int steps = BudgetPlanner.Steps(c, run);
         long total = BudgetPlanner.Macs(c, p, steps).Total;
@@ -216,6 +251,34 @@ public static class Gate4Check
             && picked.Zip(picked.Skip(1)).All(z => z.First < z.Second) && picked.All(i => i >= 0 && i < steps) && !picked.SequenceEqual(other);
         yield return new($"{label}: spot check within a third of the run's multiply-adds", spotOk,
             $"steps {string.Join(",", picked)}: {used} of {spotBudget} multiply-adds; another seed picks {string.Join(",", other)}");
+    }
+
+    // Budgets from the minimum to everything, and a few bytes either side of each layer's threshold.
+    private static Gate4Result Budgets(string label, ModelManifest m, RunShape run, int largestBatch)
+    {
+        ModelConfig c = m.Config;
+        long Need(int resident, int chunk) => BudgetPlanner.Memory(c, m.TileBytes, run, resident, chunk).Total;
+        long minimum = Need(0, 1), full = Need(c.Layers, largestBatch);
+        var budgets = new SortedSet<long>();
+        for (int i = 0; i <= 16; i++) budgets.Add(minimum + (full - minimum) * i / 16);
+        for (int r = 0; r <= c.Layers; r++)
+            foreach (long d in new long[] { -1, 0, 1 })
+                if (Need(r, 1) + d >= minimum) budgets.Add(Need(r, 1) + d);
+        var problems = new List<string>();
+        int lastResident = -1;
+        foreach (long b in budgets)
+        {
+            BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(b));
+            if (!plan.Fits) { problems.Add($"{b}: does not fit"); continue; }
+            if (plan.Memory.Total > b) problems.Add($"{b}: plans {plan.Memory.Total} bytes");
+            if (plan.ResidentLayers < c.Layers && Need(plan.ResidentLayers + 1, 1) <= b) problems.Add($"{b}: another layer would fit");
+            if (plan.PrefillChunk < largestBatch && Need(plan.ResidentLayers, plan.PrefillChunk + 1) <= b) problems.Add($"{b}: a larger batch would fit");
+            if (plan.ResidentLayers < lastResident) problems.Add($"{b}: fewer layers than a smaller budget");
+            if (plan.Memory != BudgetPlanner.Memory(c, m.TileBytes, run, plan.ResidentLayers, plan.PrefillChunk)) problems.Add($"{b}: memory breakdown differs");
+            lastResident = plan.ResidentLayers;
+        }
+        return new($"{label}: {budgets.Count} budgets from {minimum} to {full} bytes", problems.Count == 0,
+            problems.Count == 0 ? "each fits, stays within budget, and keeps the most layers and the largest batch it can" : string.Join("; ", problems.Take(4)));
     }
 
     /// <summary>
@@ -358,12 +421,25 @@ public static class Gate4Check
         SealedReceipt sealedReceipt = key.Seal(reference);
         var trusted = new[] { key.PublicKey };
         BudgetPlan tight = BudgetPlanner.Plan(m, run, new Budget(minimum));
+
+        // A full replay, planned as one: it must verify and read from the store exactly what the plan says.
+        RunShape replay = new(s.Prompt.Length, reference.Steps.Count, temperatureQ16 > 0, Replay: true);
+        foreach ((string what, long budget) in new[] { ("the smallest budget", minimum), ("a third more", minimum * 4 / 3) })
+        {
+            BudgetPlan plan = BudgetPlanner.Plan(m, replay, new Budget(budget));
+            var weights = new TiledWeights(m, store, plan.ResidentLayers);
+            VerifyResult v = Verifier.Verify(sealedReceipt, new VerifyOptions(trusted, new ReceiptModel(weights, s.ModelSha256, s.TokenizerSha256),
+                ReplayMode.Full, Path: paths[^1], PrefillChunk: plan.PrefillChunk));
+            bool reads = weights.BytesRead == plan.RunBytesRead + plan.CheckBytesRead && weights.TilesRead == plan.RunTilesRead + plan.CheckTilesRead;
+            yield return new($"{label}: verified from tiles by full replay under {what} ({plan.ResidentLayers} of {m.Config.Layers} layers resident, batches of {plan.PrefillChunk})",
+                plan.Fits && v.Passed && reads, !v.Passed ? $"failed: {v.FirstFailure!.Name}: {v.FirstFailure.Detail}"
+                    : reads ? $"PASS; {plan.ForwardCalls} forward passes, {weights.BytesRead} bytes read, as predicted" : $"read {weights.BytesRead} bytes, predicted {plan.RunBytesRead + plan.CheckBytesRead}");
+        }
         long total = BudgetPlanner.Macs(m.Config, s.Prompt.Length, reference.Steps.Count).Total;
         (int[] spot, long spotMacs) = SpotCheck.Pick(m.Config, s.Prompt.Length, reference.Steps.Count, total / 4, 0xD07_9200F);
         ReceiptModel Tiled(ITileStore st) => ReceiptModel.FromManifest(sealedManifest, st, tight.ResidentLayers);
         foreach ((string what, VerifyOptions o) in new[]
         {
-            ("verified from tiles by full replay under the smallest budget", new VerifyOptions(trusted, Tiled(store), ReplayMode.Full, Path: paths[^1], PrefillChunk: tight.PrefillChunk)),
             ($"verified from tiles by spot checks within a quarter of the run's multiply-adds (steps {string.Join(",", spot)}, {spotMacs} multiply-adds)",
                 new VerifyOptions(trusted, Tiled(store), ReplayMode.Steps, spot, paths[^1], PrefillChunk: tight.PrefillChunk)),
         })

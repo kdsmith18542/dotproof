@@ -13,7 +13,7 @@ public enum ReplayMode
     /// <summary>Recompute only the chosen steps, each from its own prefix (see <see cref="VerifyOptions.Steps"/>).</summary>
     Steps,
 
-    /// <summary>Rerun the whole generation and compare every step and the stop reason.</summary>
+    /// <summary>Recompute every step and the stop reason, running the receipt's own tokens through the model in batches.</summary>
     Full,
 }
 
@@ -22,7 +22,10 @@ public enum ReplayMode
 /// <param name="Model">The model to replay with; needed unless <paramref name="Replay"/> is <see cref="ReplayMode.None"/>.</param>
 /// <param name="Steps">With <see cref="ReplayMode.Steps"/>: the step indices to recompute.</param>
 /// <param name="Path">The CPU path to replay on. Every path gives the same bits, so this only changes speed.</param>
-/// <param name="PrefillChunk">Most prompt tokens to replay per batch, 0 for all at once; a <see cref="BudgetPlan"/> picks it. Doesn't change the bits.</param>
+/// <param name="PrefillChunk">
+/// Most tokens to run per batch; a <see cref="BudgetPlan"/> picks it. 0 means <see cref="Generator.ReplayBatch"/> for
+/// <see cref="ReplayMode.Full"/> and a step's whole prefix for <see cref="ReplayMode.Steps"/>. Doesn't change the bits.
+/// </param>
 public sealed record VerifyOptions(
     IReadOnlyList<ReceiptPublicKey> Trusted,
     ReceiptModel? Model = null,
@@ -46,8 +49,8 @@ public sealed record VerifyResult(IReadOnlyList<VerifyCheck> Checks)
 
 /// <summary>
 /// Checks a sealed receipt: that its records are well formed and consistent, that it is sealed by a trusted key
-/// with both a valid ML-DSA-65 and a valid Ed25519 signature, and (optionally) that rerunning the model on this
-/// machine gives the same logits and tokens. Integer arithmetic makes the rerun bit-identical on any machine, so a
+/// with both a valid ML-DSA-65 and a valid Ed25519 signature, and (optionally) that running the model on this
+/// machine gives the same logits and tokens. Integer arithmetic makes that bit-identical on any machine, so a
 /// receipt made on x64 can be checked on Arm64 or in a browser, and any difference means the receipt is wrong.
 /// </summary>
 public static class Verifier
@@ -185,32 +188,63 @@ public static class Verifier
         return null;
     }
 
+    /// <summary>
+    /// Recomputes every step from the receipt's own tokens, many per forward pass, instead of generating them again.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Accepting still means that a real run writes exactly this receipt. By induction over the steps: suppose a real
+    /// run picks the receipt's tokens at every step before i. Its input up to step i is then the prompt and those
+    /// tokens, which is what this replay runs. A position's logits depend only on the tokens up to it, and batching
+    /// doesn't change a bit, so the logits computed here for step i are the real run's, whatever later tokens share the
+    /// batch. The sampler has drawn once for each earlier step, as in a run, so it picks the real run's token. Both are
+    /// compared with the receipt before step i + 1 is looked at. A false token therefore fails at its own step, and
+    /// the logits computed from it afterwards are never used.
+    /// </para>
+    /// <para>
+    /// That leaves where the run stops. <see cref="CheckStructure"/> and <see cref="CheckContext"/> have already
+    /// established that no token before the last stops it, that the receipt keeps to the token limit and the context,
+    /// and that its last token stops it for the reason given. The chain is then built again from what was computed
+    /// here, stop reason included, and its head must be the receipt's.
+    /// </para>
+    /// </remarks>
     private static void ReplayAll(ReceiptChain chain, ReceiptModel model, VerifyOptions o, Action<string, bool, string> add)
     {
         ReceiptHeader h = chain.Header;
-        ReceiptChain again = Recorder.Record(model, h.PromptTokens, h.MaxNewTokens, h.TemperatureQ16, h.Seed, h.StopTokens, o.Path, o.MaxThreads, o.PrefillChunk);
-        int n = Math.Min(chain.Steps.Count, again.Steps.Count);
-        for (int i = 0; i < n; i++)
+        ModelConfig config = model.Model.Config;
+        int n = chain.Steps.Count;
+        int[] claimed = [.. chain.Steps.Select(s => s.Token)];
+        var transformer = new Transformer(model.Model, o.Path, o.MaxThreads, Generator.PositionsNeeded(h.PromptTokens.Length, n, config.SeqLen));
+        var sampler = new Sampler(h.TemperatureQ16, h.Seed);
+        var hashes = new List<byte[]>(n);
+        var tokens = new List<int>(n);
+        string? problem = null;
+        Generator.Replay(transformer, h.PromptTokens, claimed, o.PrefillChunk, (i, logits) =>
         {
-            ReceiptStep claimed = chain.Steps[i], actual = again.Steps[i];
-            if (!Eq(claimed.LogitsSha256, actual.LogitsSha256))
+            byte[] hash = Recorder.LogitsSha256(logits);
+            if (!Eq(hash, chain.Steps[i].LogitsSha256))
             {
-                add("replay", false, $"step {i}: the logits recomputed here differ from the receipt's");
-                return;
+                problem = $"step {i}: the logits recomputed here differ from the receipt's";
+                return false;
             }
-            if (claimed.Token != actual.Token)
+            int token = sampler.Next(logits);
+            if (token != claimed[i])
             {
-                add("replay", false, $"step {i}: the run picks token {actual.Token}; the receipt says {claimed.Token}");
-                return;
+                problem = $"step {i}: the run picks token {token}; the receipt says {claimed[i]}";
+                return false;
             }
-        }
-        if (chain.Steps.Count != again.Steps.Count || chain.End != again.End)
+            hashes.Add(hash);
+            tokens.Add(token);
+            return true;
+        });
+        if (problem is null && tokens.Count != n) problem = $"only {tokens.Count} of {n} steps were recomputed";
+        if (problem is not null)
         {
-            add("replay", false, $"the run stops after {again.Steps.Count} step(s) ({ReceiptFile.ReasonName(again.End.Reason)}); " +
-                $"the receipt says {chain.Steps.Count} ({ReceiptFile.ReasonName(chain.End.Reason)})");
+            add("replay", false, problem);
             return;
         }
-        bool sameHead = Eq(again.HeadHash(), chain.HeadHash());
+        ReceiptChain again = Recorder.Build(h, tokens, hashes, config.SeqLen);
+        bool sameHead = again.End == chain.End && Eq(again.HeadHash(), chain.HeadHash());
         add("replay", sameHead, sameHead ? $"all {n} steps recomputed on {o.Path}: same logits, tokens and stop" : "the recomputed chain differs");
     }
 

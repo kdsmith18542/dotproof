@@ -139,6 +139,8 @@ int Conformance()
         Report(Gate4Check.Tiles(s, m, store, manifestSha256, tiles));
         Console.WriteLine($"== {s.Label}: runs from tiles against their plans");
         Report(Gate4Check.Plans(s, m, store, logitsSha256));
+        Console.WriteLine($"== {s.Label}: replays from tiles against their plans");
+        Report(Gate4Check.Replays(s, m, store));
         Console.WriteLine($"== {s.Label}: budget planner");
         Report(Gate4Check.Planner(s, m));
         Console.WriteLine($"== {s.Label}: signed manifest");
@@ -319,9 +321,9 @@ int VerifyCommand()
             if (!h.ModelSha256.AsSpan().SequenceEqual(m.ModelSha256))
                 throw new InvalidDataException("The receipt is for another model than the manifest names.");
             int count = receipt.Chain.Steps.Count;
-            var run = new RunShape(h.PromptTokens.Length, Math.Max(1, count), h.TemperatureQ16 > 0, ThreadsOption());
+            var run = new RunShape(h.PromptTokens.Length, Math.Max(1, count), h.TemperatureQ16 > 0, ThreadsOption(), Replay: replay == "full");
             BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(memory));
-            Console.WriteLine($"{file}: {plan.ResidentLayers} of {m.Config.Layers} layers resident, prompt batches of {plan.PrefillChunk}, {plan.Memory.Total} bytes");
+            Console.WriteLine($"{file}: {plan.ResidentLayers} of {m.Config.Layers} layers resident, {(run.Replay ? "" : "prompt ")}batches of {plan.PrefillChunk}, {plan.Memory.Total} bytes");
             if (!plan.Fits) throw new ArgumentException($"Can't replay within the budget: {plan.Reason}.");
             ReceiptModel model = ReceiptModel.FromManifest(manifest, store, plan.ResidentLayers);
             (ReplayMode mode, int[]? steps) = replay switch
