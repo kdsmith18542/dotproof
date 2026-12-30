@@ -3,13 +3,24 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using DotProof.Kernels;
 using DotProof.Kernels.Conformance;
+using DotProof.Tools;
 
 // Gate 1 runner. Prints the SHA-256 of every Gate 1 case and the accuracy of each operation against a
 // double-precision reference. With --golden it prints only the hashes as JSON, which is how
 // tests/DotProof.Kernels.Tests/gate1-golden.json is produced. With --check FILE it fails if any hash
 // differs from FILE or any accuracy bound is missed.
+CommandLine options;
+try
+{
+    options = CommandLine.Parse("", args, new CommandSpec(["--check"], ["--golden"]));
+}
+catch (ArgumentException e)
+{
+    Console.Error.WriteLine($"error: {e.Message}");
+    return 2;
+}
 var hashes = Gate1Cases.All.ToDictionary(c => c.Name, c => c.Run());
-if (args.Contains("--golden"))
+if (options.Has("--golden"))
 {
     Console.WriteLine(JsonSerializer.Serialize(hashes, new JsonSerializerOptions { WriteIndented = true }));
     return 0;
@@ -18,12 +29,10 @@ if (args.Contains("--golden"))
 Console.WriteLine($"{RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture} | .NET {Environment.Version}");
 int failures = 0;
 
-int i = Array.IndexOf(args, "--check");
 Dictionary<string, string>? golden = null;
-if (i >= 0)
+if (options.Value("--check") is string goldenFile)
 {
-    if (i + 1 >= args.Length) { Console.Error.WriteLine("--check needs a file."); return 2; }
-    golden = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(args[i + 1]))!;
+    golden = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(goldenFile))!;
     foreach (string name in golden.Keys.Except(hashes.Keys))
     {
         Console.WriteLine($"{name,-44} MISSING from this build");

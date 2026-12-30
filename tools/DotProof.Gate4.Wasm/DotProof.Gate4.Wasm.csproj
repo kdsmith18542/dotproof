@@ -24,6 +24,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CommandLine.cs" Link="CommandLine.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Include="..\DotProof.Gate4\Program.cs" Link="Program.cs" />
   </ItemGroup>
 

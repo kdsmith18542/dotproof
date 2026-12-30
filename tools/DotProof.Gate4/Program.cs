@@ -7,6 +7,7 @@ using DotProof.Model;
 using DotProof.Model.Conformance;
 using DotProof.Receipts;
 using DotProof.Receipts.Conformance;
+using DotProof.Tools;
 
 // Gate 4 runner: a budget planner, a tile store and signed manifests.
 //
@@ -47,19 +48,35 @@ using DotProof.Receipts.Conformance;
 // cache in front of the tile directory, shared by every receipt this invocation checks. --rotations and
 // --revocations resolve the --trust root (record's own key when --trust is absent) through the Gate 3 runner's
 // rotation and revocation files, for the manifest check and, in verify, for the receipt check too.
+// Each command accepts only its own options; any other is an error, never skipped (see CommandLine).
 string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
+var options = new CommandLine();
 try
 {
-    return command switch
+    (CommandSpec spec, Func<int> run) = command switch
     {
-        "" => Conformance(),
-        "tiles" => TilesCommand(),
-        "plan" => PlanCommand(),
-        "verify-manifest" => VerifyManifestCommand(),
-        "record" => RecordCommand(),
-        "verify" => VerifyCommand(),
+        "" => (new CommandSpec(
+            ["--model-dir", "--check", "--require", "--manifests-out"],
+            ["--synthetic-only", "--golden"]), (Func<int>)Conformance),
+        "tiles" => (new CommandSpec(
+            ["--out", "--tile-bytes", "--key", "--manifest", "--password-env", "--model-dir", "--model", "--tokenizer"],
+            ["--synthetic"]), TilesCommand),
+        "plan" => (new CommandSpec(
+            ["--manifest", "--prompt-tokens", "--tokens", "--steps", "--memory", "--max-macs"],
+            ["--sampling"]), PlanCommand),
+        "verify-manifest" => (new CommandSpec(
+            ["--trust", "--tiles", "--tile-cache", "--rotations", "--revocations"],
+            ["--verbose"], Files: true), VerifyManifestCommand),
+        "record" => (new CommandSpec(
+            ["--key", "--manifest", "--tiles", "--out", "--prompt", "--tokenizer", "--tokens", "--trust", "--memory", "--steps", "--temperature-q16", "--seed", "--path", "--threads", "--password-env", "--tile-cache", "--rotations", "--revocations"],
+            ["--no-stop-at-bos"]), RecordCommand),
+        "verify" => (new CommandSpec(
+            ["--trust", "--manifest", "--tiles", "--memory", "--replay", "--at", "--tile-cache", "--rotations", "--revocations", "--spot-macs", "--spot-seed", "--path", "--threads"],
+            ["--verbose"], Files: true), VerifyCommand),
         _ => throw new ArgumentException($"Unknown command {command}. Commands: tiles, plan, verify-manifest, record, verify."),
     };
+    options = CommandLine.Parse(command, command.Length == 0 ? args : args[1..], spec);
+    return run();
 }
 catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException or OverflowException)
 {
@@ -69,9 +86,9 @@ catch (Exception e) when (e is ArgumentException or InvalidDataException or IOEx
 
 int Conformance()
 {
-    if (args.Contains("--golden"))
+    if (options.Has("--golden"))
     {
-        Console.WriteLine(JsonSerializer.Serialize(Golden(Stories260K(Gate2.Load(OptionValue("--model-dir") ?? "models"))), Gate4Json.Default.Gate4Golden));
+        Console.WriteLine(JsonSerializer.Serialize(Golden(Stories260K(Gate2.Load(options.Value("--model-dir") ?? "models"))), Gate4Json.Default.Gate4Golden));
         return 0;
     }
 
@@ -79,7 +96,7 @@ int Conformance()
     IsaPath[] supported = [.. Int8MatMul.SupportedPaths()];
     Console.WriteLine($"Paths: {string.Join(", ", supported)}");
     int failures = 0;
-    if (OptionValue("--require") is string req)
+    if (options.Value("--require") is string req)
     {
         foreach (string p in req.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -90,7 +107,7 @@ int Conformance()
 
     var key = ReceiptSigningKey.Generate();
     Console.WriteLine($"Signing key for this run: {key.PublicKey.KeyIdHex}");
-    string? outDir = OptionValue("--manifests-out");
+    string? outDir = options.Value("--manifests-out");
     if (outDir is not null)
     {
         Directory.CreateDirectory(outDir);
@@ -107,7 +124,7 @@ int Conformance()
     }
 
     Gate4Golden? golden = null;
-    if (OptionValue("--check") is string checkFile)
+    if (options.Value("--check") is string checkFile)
     {
         golden = JsonSerializer.Deserialize(File.ReadAllText(checkFile), Gate4Json.Default.Gate4Golden)!;
         if (golden.Format != ManifestFormat.Format) { Console.WriteLine($"Golden file is for {golden.Format}, this build writes {ManifestFormat.Format}"); failures++; }
@@ -143,9 +160,9 @@ int Conformance()
     Run(Gate4Check.Synthetic, Gate4Check.SyntheticManifestSha256, Gate4Check.SyntheticTiles, SyntheticCheck.GreedyLogitsSha256,
         [(0, 0, Gate3Check.SyntheticGreedyHead), (SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed, Gate3Check.SyntheticSampledHead)]);
 
-    if (!args.Contains("--synthetic-only"))
+    if (!options.Has("--synthetic-only"))
     {
-        Gate4Subject stories = Stories260K(Gate2.Load(OptionValue("--model-dir") ?? "models"));
+        Gate4Subject stories = Stories260K(Gate2.Load(options.Value("--model-dir") ?? "models"));
         Gate4GoldenCase? expected = null;
         if (golden is not null && !golden.Cases.TryGetValue(stories.Label, out expected)) { Console.WriteLine($"{stories.Label}: not in the golden file"); failures++; }
         Run(stories, expected?.ManifestSha256, expected?.Tiles, null, [(0, 0, null), (FixedPoint.One, 42, null)]);
@@ -182,16 +199,16 @@ static Gate4Golden Golden(Gate4Subject stories)
 
 int TilesCommand()
 {
-    string dir = OptionValue("--out") ?? throw new ArgumentException("tiles needs --out DIR.");
-    int tileBytes = OptionValue("--tile-bytes") is string tb ? int.Parse(tb) : TileLayout.DefaultTileBytes;
+    string dir = options.Value("--out") ?? throw new ArgumentException("tiles needs --out DIR.");
+    int tileBytes = options.Value("--tile-bytes") is string tb ? int.Parse(tb) : TileLayout.DefaultTileBytes;
     (QuantizedModel model, byte[] modelSha, byte[] tokSha, _) = LoadModel() ?? throw new ArgumentException("tiles needs --model-dir, --model and --tokenizer, or --synthetic.");
     var store = new DirectoryTileStore(dir);
     ModelManifest m = ModelManifest.Build(model, modelSha, tokSha, ReceiptFormat.Arithmetic, store, tileBytes);
     Console.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
-    if (OptionValue("--key") is string keyFile)
+    if (options.Value("--key") is string keyFile)
     {
         var key = ReceiptFile.ReadSigningKey(File.ReadAllText(keyFile), PasswordFromEnvironment());
-        string output = OptionValue("--manifest") ?? throw new ArgumentException("--key needs --manifest FILE.");
+        string output = options.Value("--manifest") ?? throw new ArgumentException("--key needs --manifest FILE.");
         File.WriteAllText(output, ManifestFile.Write(key.Seal(m)));
         Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
     }
@@ -200,12 +217,12 @@ int TilesCommand()
 
 int PlanCommand()
 {
-    ModelManifest m = ManifestFile.Read(File.ReadAllText(OptionValue("--manifest") ?? throw new ArgumentException("plan needs --manifest FILE."))).Manifest;
-    int prompt = OptionValue("--tokens") is string t ? t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length
-        : int.Parse(OptionValue("--prompt-tokens") ?? throw new ArgumentException("plan needs --prompt-tokens N or --tokens \"1 2 3\"."));
-    var run = new RunShape(prompt, int.Parse(OptionValue("--steps") ?? "256"), args.Contains("--sampling"));
-    BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(Bytes(OptionValue("--memory") ?? throw new ArgumentException("plan needs --memory BYTES.")),
-        OptionValue("--max-macs") is string macs ? long.Parse(macs) : null));
+    ModelManifest m = ManifestFile.Read(File.ReadAllText(options.Value("--manifest") ?? throw new ArgumentException("plan needs --manifest FILE."))).Manifest;
+    int prompt = options.Value("--tokens") is string t ? t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length
+        : int.Parse(options.Value("--prompt-tokens") ?? throw new ArgumentException("plan needs --prompt-tokens N or --tokens \"1 2 3\"."));
+    var run = new RunShape(prompt, int.Parse(options.Value("--steps") ?? "256"), options.Has("--sampling"));
+    BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(Bytes(options.Value("--memory") ?? throw new ArgumentException("plan needs --memory BYTES.")),
+        options.Value("--max-macs") is string macs ? long.Parse(macs) : null));
     Console.WriteLine("(planned from the manifest's config alone; its seal is not checked)");
     PrintPlan(m, run, plan);
     return plan.Fits ? 0 : 1;
@@ -213,10 +230,10 @@ int PlanCommand()
 
 int VerifyManifestCommand()
 {
-    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify-manifest needs --trust FILE (the signer's public key).")));
+    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(options.Value("--trust") ?? throw new ArgumentException("verify-manifest needs --trust FILE (the signer's public key).")));
     IReadOnlyList<ReceiptPublicKey> trustedKeys = ResolveTrust(trusted);
-    ITileStore? store = OptionValue("--tiles") is not null ? OpenStore() : null;
-    string[] files = [.. Positional()];
+    ITileStore? store = options.Value("--tiles") is not null ? OpenStore() : null;
+    string[] files = [.. options.Files];
     if (files.Length == 0) throw new ArgumentException("verify-manifest needs at least one manifest file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; {(store is null ? "not reading tiles" : "reading every tile")}");
     int failed = 0;
@@ -238,29 +255,29 @@ int VerifyManifestCommand()
 
 int RecordCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
-    string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
-    ReceiptPublicKey trusted = OptionValue("--trust") is string trust ? ReceiptFile.ReadPublicKey(File.ReadAllText(trust)) : key.PublicKey;
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
+    string output = options.Value("--out") ?? throw new ArgumentException("record needs --out FILE.");
+    ReceiptPublicKey trusted = options.Value("--trust") is string trust ? ReceiptFile.ReadPublicKey(File.ReadAllText(trust)) : key.PublicKey;
     (SealedManifest manifest, ITileStore store) = TrustedManifest(ResolveTrust(trusted));
     ModelManifest m = manifest.Manifest;
     Tokenizer? tokenizer = null;
     int[] prompt;
-    if (OptionValue("--tokens") is string t) prompt = [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)];
+    if (options.Value("--tokens") is string t) prompt = [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)];
     else
     {
-        byte[] tok = File.ReadAllBytes(OptionValue("--tokenizer") ?? throw new ArgumentException("record needs --tokens \"1 2 3\", or --prompt TEXT and --tokenizer FILE."));
+        byte[] tok = File.ReadAllBytes(options.Value("--tokenizer") ?? throw new ArgumentException("record needs --tokens \"1 2 3\", or --prompt TEXT and --tokenizer FILE."));
         if (!SHA256.HashData(tok).AsSpan().SequenceEqual(m.TokenizerSha256)) throw new InvalidDataException("The tokenizer file is not the one the manifest names.");
         tokenizer = Tokenizer.Parse(tok, m.Config.VocabSize);
-        prompt = tokenizer.Encode(OptionValue("--prompt") ?? throw new ArgumentException("--tokenizer needs --prompt TEXT."));
+        prompt = tokenizer.Encode(options.Value("--prompt") ?? throw new ArgumentException("--tokenizer needs --prompt TEXT."));
     }
-    int steps = int.Parse(OptionValue("--steps") ?? "256"), temperature = int.Parse(OptionValue("--temperature-q16") ?? "0");
+    int steps = int.Parse(options.Value("--steps") ?? "256"), temperature = int.Parse(options.Value("--temperature-q16") ?? "0");
     var run = new RunShape(prompt.Length, steps, temperature > 0);
-    BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(OptionValue("--memory") is string mem ? Bytes(mem) : long.MaxValue));
+    BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(options.Value("--memory") is string mem ? Bytes(mem) : long.MaxValue));
     PrintPlan(m, run, plan);
     if (!plan.Fits) return 1;
     var model = ReceiptModel.FromManifest(manifest, store, plan.ResidentLayers);
-    ReceiptChain chain = Recorder.Record(model, prompt, steps, temperature, ulong.Parse(OptionValue("--seed") ?? "0"),
-        !args.Contains("--no-stop-at-bos"), PathOption(), int.Parse(OptionValue("--threads") ?? "1"), plan.PrefillChunk);
+    ReceiptChain chain = Recorder.Record(model, prompt, steps, temperature, ulong.Parse(options.Value("--seed") ?? "0"),
+        !options.Has("--no-stop-at-bos"), PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk);
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     var weights = (TiledWeights)model.Model;
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
@@ -273,18 +290,20 @@ int RecordCommand()
 
 int VerifyCommand()
 {
-    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
-    string replay = OptionValue("--replay") ?? "full";
+    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(options.Value("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
+    string replay = options.Value("--replay") ?? "full";
     if (replay is not ("full" or "spot" or "steps" or "none")) throw new ArgumentException($"--replay is full, spot, steps or none, not {replay}.");
-    int[]? at = OptionValue("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
+    int[]? at = options.Value("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
     if (replay == "steps" && at is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
+    if (replay != "steps" && at is not null) throw new ArgumentException("--at needs --replay steps.");
+    if (replay != "spot" && (options.Value("--spot-macs") ?? options.Value("--spot-seed")) is not null) throw new ArgumentException("--spot-macs and --spot-seed need --replay spot.");
     IReadOnlyList<ReceiptPublicKey> trustedKeys = ResolveTrust(trusted);
     (SealedManifest manifest, ITileStore store) = TrustedManifest(trustedKeys);
     ModelManifest m = manifest.Manifest;
-    long memory = OptionValue("--memory") is string mem ? Bytes(mem) : long.MaxValue;
-    ulong spotSeed = OptionValue("--spot-seed") is string ss ? ulong.Parse(ss) : BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
+    long memory = options.Value("--memory") is string mem ? Bytes(mem) : long.MaxValue;
+    ulong spotSeed = options.Value("--spot-seed") is string ss ? ulong.Parse(ss) : BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
 
-    string[] files = [.. Positional()];
+    string[] files = [.. options.Files];
     if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; model from tiles; replay {replay} on {PathOption()}");
     int failed = 0;
@@ -310,7 +329,7 @@ int VerifyCommand()
                 "steps" => (ReplayMode.Steps, at!.Select(i => i < 0 ? count + i : i).ToArray()),
                 _ => (ReplayMode.Steps, SpotSteps(m, h, count, spotSeed)),
             };
-            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, steps, PathOption(), int.Parse(OptionValue("--threads") ?? "1"), plan.PrefillChunk));
+            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, steps, PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk));
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or TileException)
         {
@@ -326,7 +345,7 @@ int VerifyCommand()
 
 int[] SpotSteps(ModelManifest m, ReceiptHeader h, int count, ulong seed)
 {
-    long budget = OptionValue("--spot-macs") is string macs ? long.Parse(macs) : BudgetPlanner.Macs(m.Config, h.PromptTokens.Length, count).Total / 4;
+    long budget = options.Value("--spot-macs") is string macs ? long.Parse(macs) : BudgetPlanner.Macs(m.Config, h.PromptTokens.Length, count).Total / 4;
     (int[] steps, long used) = SpotCheck.Pick(m.Config, h.PromptTokens.Length, count, budget, seed);
     Console.WriteLine($"  spot check: steps {string.Join(",", steps)} ({used} of {budget} multiply-adds)");
     if (steps.Length == 0) throw new ArgumentException($"No step fits in {budget} multiply-adds; recomputing step 0 takes {BudgetPlanner.StepMacs(m.Config, h.PromptTokens.Length, 0)}.");
@@ -336,14 +355,8 @@ int[] SpotSteps(ModelManifest m, ReceiptHeader h, int count, ulong seed)
 // Resolves the pinned root through --rotations/--revocations, exactly as the Gate 3 runner's verify does.
 IReadOnlyList<ReceiptPublicKey> ResolveTrust(ReceiptPublicKey root)
 {
-    var rotations = OptionValue("--rotations") is string rotationFiles
-        ? rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList()
-        : new List<SealedRotation>();
-    var revocations = OptionValue("--revocations") is string revocationFiles
-        ? revocationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList()
-        : new List<SealedRevocation>();
+    var rotations = options.List("--rotations").Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList();
+    var revocations = options.List("--revocations").Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList();
     if (rotations.Count == 0 && revocations.Count == 0) return [root];
     var trusted = KeyRotationVerifier.Resolve(rotations, [root], revocations);
     Console.WriteLine($"Trust chain from {root.KeyIdHex[..16]}: {rotations.Count} rotation(s), {revocations.Count} revocation(s) -> {trusted.Count} trusted key(s).");
@@ -353,7 +366,7 @@ IReadOnlyList<ReceiptPublicKey> ResolveTrust(ReceiptPublicKey root)
 // Reads --manifest and checks it against the trusted keys; the tiles in --tiles are checked as they are read.
 (SealedManifest, ITileStore) TrustedManifest(IReadOnlyList<ReceiptPublicKey> trusted)
 {
-    SealedManifest manifest = ManifestFile.Read(File.ReadAllText(OptionValue("--manifest") ?? throw new ArgumentException($"{command} needs --manifest FILE.")));
+    SealedManifest manifest = ManifestFile.Read(File.ReadAllText(options.Value("--manifest") ?? throw new ArgumentException($"{command} needs --manifest FILE.")));
     VerifyResult v = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions(trusted));
     if (!v.Passed) throw new InvalidDataException($"The manifest is not trusted: {v.FirstFailure!.Name}: {v.FirstFailure.Detail}.");
     return (manifest, OpenStore());
@@ -362,8 +375,8 @@ IReadOnlyList<ReceiptPublicKey> ResolveTrust(ReceiptPublicKey root)
 // The tile directory, with the --tile-cache LRU in front of it when given.
 ITileStore OpenStore()
 {
-    string dir = OptionValue("--tiles") ?? throw new ArgumentException($"{command} needs --tiles DIR.");
-    return OptionValue("--tile-cache") is string s ? new CachingTileStore(new DirectoryTileStore(dir), Bytes(s)) : new DirectoryTileStore(dir);
+    string dir = options.Value("--tiles") ?? throw new ArgumentException($"{command} needs --tiles DIR.");
+    return options.Value("--tile-cache") is string s ? new CachingTileStore(new DirectoryTileStore(dir), Bytes(s)) : new DirectoryTileStore(dir);
 }
 
 void PrintCache(ITileStore? store)
@@ -386,22 +399,22 @@ void PrintPlan(ModelManifest m, RunShape run, BudgetPlan p)
 void PrintResult(string file, VerifyResult result)
 {
     Console.WriteLine(result.Passed ? $"PASS {file}" : $"FAIL {file}: {result.FirstFailure!.Name}: {result.FirstFailure.Detail}");
-    if (args.Contains("--verbose") || !result.Passed)
+    if (options.Has("--verbose") || !result.Passed)
         foreach (VerifyCheck c in result.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
 }
 
 (QuantizedModel Model, byte[] ModelSha256, byte[] TokenizerSha256, Tokenizer Tokenizer)? LoadModel()
 {
-    if (args.Contains("--synthetic"))
+    if (options.Has("--synthetic"))
         return (SyntheticCheck.Model, Gate3Check.Synthetic.ModelSha256, Gate3Check.Synthetic.TokenizerSha256, SyntheticCheck.Tokenizer);
-    if (OptionValue("--model-dir") is string dir)
+    if (options.Value("--model-dir") is string dir)
     {
         Gate2.Loaded l = Gate2.Load(dir);
         return (l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256), l.Tokenizer);
     }
-    if (OptionValue("--model") is string file)
+    if (options.Value("--model") is string file)
     {
-        string tokFile = OptionValue("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
+        string tokFile = options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
         byte[] bytes = File.ReadAllBytes(file), tok = File.ReadAllBytes(tokFile);
         var ck = Llama2Checkpoint.Parse(bytes);
         return (QuantizedModel.FromCheckpoint(ck), SHA256.HashData(bytes), SHA256.HashData(tok), Tokenizer.Parse(tok, ck.Config.VocabSize));
@@ -420,38 +433,18 @@ static long Bytes(string s)
 
 IsaPath PathOption()
 {
-    string? p = OptionValue("--path");
+    string? p = options.Value("--path");
     if (p is null) return Int8MatMul.SupportedPaths().Last();
     if (!Enum.TryParse(p, out IsaPath path) || !Int8MatMul.IsSupported(path)) throw new ArgumentException($"Path {p} is not supported here.");
     return path;
 }
 
-// Arguments after the command that are neither an option nor an option's value.
-IEnumerable<string> Positional()
-{
-    string[] flags = ["--synthetic", "--no-stop-at-bos", "--verbose", "--sampling"];
-    for (int i = 1; i < args.Length; i++)
-    {
-        if (flags.Contains(args[i])) continue;
-        if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
-        yield return args[i];
-    }
-}
-
 // The password for an encrypted signing key, from the environment variable --password-env names.
 string? PasswordFromEnvironment()
 {
-    if (OptionValue("--password-env") is not string name) return null;
+    if (options.Value("--password-env") is not string name) return null;
     return Environment.GetEnvironmentVariable(name) is { Length: > 0 } password ? password
         : throw new ArgumentException($"--password-env {name} names an environment variable that is not set or is empty.");
-}
-
-string? OptionValue(string name)
-{
-    int i = Array.IndexOf(args, name);
-    if (i < 0) return null;
-    if (i + 1 >= args.Length) throw new ArgumentException($"{name} needs a value.");
-    return args[i + 1];
 }
 
 static string Slug(string name) =>

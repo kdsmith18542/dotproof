@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotProof.Kernels;
 using DotProof.Kernels.Conformance;
+using DotProof.Tools;
 
 // Gate 0 runner. Prints, for every case and every ISA path this machine supports, the SHA-256 of
 // the int32 output and the throughput. With --golden it prints only the scalar reference hashes as JSON,
@@ -11,7 +12,17 @@ using DotProof.Kernels.Conformance;
 // CI also passes --require (paths this machine must have) and --paths-file (what it had); see below.
 // --check FILE also compares every path's hashes with a golden file, and --sweep runs the length, extreme-value and
 // blocking checks the unit tests make. The WebAssembly job uses both, because the test runner doesn't run there.
-if (args.Contains("--golden"))
+CommandLine options;
+try
+{
+    options = CommandLine.Parse("", args, new CommandSpec(["--check", "--paths-file", "--require"], ["--golden", "--sweep"]));
+}
+catch (ArgumentException e)
+{
+    Console.Error.WriteLine($"error: {e.Message}");
+    return 2;
+}
+if (options.Has("--golden"))
 {
     var scalarHashes = Gate0Case.All.ToDictionary(c => c.Name, c => c.Run(IsaPath.Scalar));
     Console.WriteLine(JsonSerializer.Serialize(scalarHashes, Gate0Json.Default.DictionaryStringString));
@@ -25,7 +36,7 @@ Console.WriteLine($"Paths: {string.Join(", ", paths)}");
 // --paths-file FILE writes one line per path, "<name>\tsupported" or "<name>\tunsupported", so CI
 // can check that every path ran on at least one machine. Written before --require is checked, so a
 // failing machine still reports what it had.
-string? pathsFile = OptionValue("--paths-file");
+string? pathsFile = options.Value("--paths-file");
 if (pathsFile is not null)
 {
     File.WriteAllText(pathsFile, string.Concat(Enum.GetValues<IsaPath>().Select(p =>
@@ -34,7 +45,7 @@ if (pathsFile is not null)
 
 // --require A,B,... fails the run if a listed path can't run here. Tests skip unsupported paths,
 // so without this a CI machine that lost a path (a different CPU, a runtime switch) would still pass.
-string? required = OptionValue("--require");
+string? required = options.Value("--require");
 if (required is not null)
 {
     var missing = new List<string>();
@@ -55,7 +66,7 @@ if (required is not null)
 }
 
 Dictionary<string, string>? golden = null;
-string? goldenFile = OptionValue("--check");
+string? goldenFile = options.Value("--check");
 if (goldenFile is not null)
 {
     golden = JsonSerializer.Deserialize(File.ReadAllText(goldenFile), Gate0Json.Default.DictionaryStringString)!;
@@ -84,7 +95,7 @@ if (golden is not null)
     Console.WriteLine($"Checked against {Path.GetFileName(goldenFile)}.");
 }
 
-if (args.Contains("--sweep"))
+if (options.Has("--sweep"))
 {
     Console.WriteLine();
     foreach (IsaPath path in paths)
@@ -122,18 +133,6 @@ foreach (IsaPath path in paths)
 
 Console.WriteLine(mismatches == 0 ? "\nPASS: every path matches the scalar reference." : $"\nFAIL: {mismatches} mismatches.");
 return mismatches == 0 ? 0 : 1;
-
-string? OptionValue(string name)
-{
-    int i = Array.IndexOf(args, name);
-    if (i < 0) return null;
-    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-    {
-        Console.Error.WriteLine($"{name} needs a value.");
-        Environment.Exit(2);
-    }
-    return args[i + 1];
-}
 
 // Source-generated JSON, so the WebAssembly build, which is trimmed, keeps what it needs.
 [JsonSourceGenerationOptions(WriteIndented = true)]

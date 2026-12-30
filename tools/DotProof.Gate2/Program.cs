@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using DotProof.Kernels;
 using DotProof.Model;
 using DotProof.Model.Conformance;
+using DotProof.Tools;
 
 // Gate 2 runner: one small model end to end. First checks the built-in synthetic model against its pinned hashes
 // on every CPU path, then runs every Gate 2 case of the real model on every path this machine supports, checks
@@ -21,18 +22,30 @@ using DotProof.Model.Conformance;
 //   --compare-float N  compare the first N greedy steps of each prompt with the double-precision float model
 //   --model F --tokenizer T   run any legacy llama2.c model and tokenizer instead (no SHA check, no golden file)
 //   --prompt TEXT --steps N   with --model: the prompt and number of tokens (greedy)
-if (OptionValue("--model") is string anyModel)
+CommandLine options;
+try
 {
-    return RunAny(anyModel, OptionValue("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
-        OptionValue("--prompt") ?? "", int.Parse(OptionValue("--steps") ?? "64"), int.Parse(OptionValue("--compare-float") ?? "0"));
+    options = CommandLine.Parse("", args, args.Contains("--model")
+        ? new CommandSpec(["--model", "--tokenizer", "--prompt", "--steps", "--compare-float"], [])
+        : new CommandSpec(["--model-dir", "--check", "--require", "--compare-float"], ["--fetch", "--fetch-only", "--golden"]));
+}
+catch (ArgumentException e)
+{
+    Console.Error.WriteLine($"error: {e.Message}");
+    return 2;
+}
+if (options.Value("--model") is string anyModel)
+{
+    return RunAny(anyModel, options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
+        options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
 }
 
-string dir = OptionValue("--model-dir") ?? "models";
-if (args.Contains("--fetch")) await Fetch(dir);
-if (args.Contains("--fetch-only")) return 0;
+string dir = options.Value("--model-dir") ?? "models";
+if (options.Has("--fetch")) await Fetch(dir);
+if (options.Has("--fetch-only")) return 0;
 Gate2.Loaded loaded = Gate2.Load(dir);
 
-if (args.Contains("--golden"))
+if (options.Has("--golden"))
 {
     var golden = new Gate2Golden(Gate2.ModelSha256, Gate2.TokenizerSha256, loaded.Model.Sha256(),
         Gate2.Cases.ToDictionary(c => c.Name, c => ToGolden(Gate2.Run(c, loaded.Model, loaded.Tokenizer, IsaPath.Scalar))));
@@ -70,7 +83,7 @@ ModelConfig cfg = loaded.Model.Config;
 Console.WriteLine($"Model: {Gate2.ModelFile}, dim {cfg.Dim}, hidden {cfg.HiddenDim}, {cfg.Layers} layers, {cfg.Heads} heads ({cfg.KvHeads} KV), vocab {cfg.VocabSize}, context {cfg.SeqLen}");
 string quantSha = loaded.Model.Sha256();
 Console.WriteLine($"Quantized weights SHA-256: {quantSha}");
-if (OptionValue("--require") is string req)
+if (options.Value("--require") is string req)
 {
     foreach (string p in req.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
     {
@@ -80,7 +93,7 @@ if (OptionValue("--require") is string req)
 }
 
 Gate2Golden? goldenFile = null;
-if (OptionValue("--check") is string checkFile)
+if (options.Value("--check") is string checkFile)
 {
     goldenFile = JsonSerializer.Deserialize(File.ReadAllText(checkFile), Gate2Json.Default.Gate2Golden)!;
     if (goldenFile.QuantizedSha256 != quantSha) { Console.WriteLine($"Quantized weights DIFFERENT from golden ({goldenFile.QuantizedSha256})"); failures++; }
@@ -129,7 +142,7 @@ foreach (Gate2Case c in Gate2.Cases)
     }
 }
 
-if (OptionValue("--compare-float") is string cf)
+if (options.Value("--compare-float") is string cf)
 {
     Console.WriteLine();
     int steps = int.Parse(cf);
@@ -148,14 +161,6 @@ if (goldenFile is not null && failures > 0)
 
 Console.WriteLine(failures == 0 ? "\nPASS" : $"\nFAIL: {failures} problem(s).");
 return failures == 0 ? 0 : 1;
-
-string? OptionValue(string name)
-{
-    int i = Array.IndexOf(args, name);
-    if (i < 0) return null;
-    if (i + 1 >= args.Length) throw new ArgumentException($"{name} needs a value.");
-    return args[i + 1];
-}
 
 static Gate2GoldenCase ToGolden(Gate2Outcome o) => new(string.Join(' ', o.Tokens), o.LogitsSha256, o.Text);
 

@@ -189,6 +189,8 @@ dotnet run -c Release --project tools/DotProof.Gate4 -- verify-manifest --trust 
 
 Keys come from the Gate 3 runner's `keygen`. `tools/DotProof.Gate4.Wasm` builds the same runner for WebAssembly; its `run.mjs` takes `-outdir` to copy the manifests out.
 
+Every runner stops with exit code 2 on an option its command doesn't take, an option given twice or an option without its value, so a mistyped `--revocations` can't pass as a check that was made. `--links` belongs to the Gate 3 runner's `verify`; the Gate 4 runner rejects it.
+
 ## Encrypted signing keys
 
 A signing key file can be encrypted under a password instead of stored in plain text (`dotproof-signing-key-encrypted/1`): PBKDF2-HMAC-SHA256 with 600,000 iterations and a random 32-byte salt derives an AES-256 key, and AES-GCM encrypts the two seeds with a random nonce. The salt, iteration count, nonce, tag and key id are in the file; the key id is also the GCM associated data, so editing any of them fails decryption, as does a wrong password, and an absurd iteration count in a tampered file is refused before any derivation. Derived keys and plaintext seeds are zeroed after use. Plain `dotproof-signing-key/1` files still read exactly as before, and a password supplied for one is ignored, so `--password-env` is safe to pass either way. Receipts and manifests are unchanged: the same key seals the same bytes whether its file was encrypted or not. The tests pin an encryption of the fixed Gate 3 key against ciphertext computed with Node's OpenSSL, and check that tampered salt, nonce, ciphertext, tag, key id, KDF name and iteration count are all rejected.

@@ -6,6 +6,7 @@ using DotProof.Model;
 using DotProof.Model.Conformance;
 using DotProof.Receipts;
 using DotProof.Receipts.Conformance;
+using DotProof.Tools;
 
 // Gate 3 runner: receipts and a verifier.
 //
@@ -47,20 +48,38 @@ using DotProof.Receipts.Conformance;
 // or --synthetic (the built-in synthetic model). verify also knows the synthetic model, and with --replay none
 // it needs no model. verify trusts only the key in --trust (and keys a valid rotation chain leads to from it),
 // never the key inside a receipt.
+// Each command accepts only its own options; any other is an error, never skipped (see CommandLine).
 string command = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "";
+var options = new CommandLine();
 try
 {
-    return command switch
+    (CommandSpec spec, Func<int> run) = command switch
     {
-        "" => Conformance(),
-        "keygen" => KeyGen(),
-        "record" => RecordCommand(),
-        "verify" => VerifyCommand(),
-        "rotate" => RotateCommand(),
-        "revoke" => RevokeCommand(),
-        "link" => LinkCommand(),
+        "" => (new CommandSpec(
+            ["--model-dir", "--check", "--require", "--receipts-out"],
+            ["--synthetic-only", "--golden"]), (Func<int>)Conformance),
+        "keygen" => (new CommandSpec(
+            ["--out", "--password-env"],
+            []), KeyGen),
+        "record" => (new CommandSpec(
+            ["--key", "--out", "--model-dir", "--model", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--path", "--threads", "--password-env"],
+            ["--synthetic", "--no-stop-at-bos"]), RecordCommand),
+        "verify" => (new CommandSpec(
+            ["--trust", "--model-dir", "--model", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
+            ["--synthetic", "--verbose"], Files: true), VerifyCommand),
+        "rotate" => (new CommandSpec(
+            ["--old-key", "--new-key", "--out", "--password-env"],
+            []), RotateCommand),
+        "revoke" => (new CommandSpec(
+            ["--key", "--revoke", "--out", "--password-env"],
+            []), RevokeCommand),
+        "link" => (new CommandSpec(
+            ["--key", "--previous", "--next", "--out", "--password-env"],
+            []), LinkCommand),
         _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke, link."),
     };
+    options = CommandLine.Parse(command, command.Length == 0 ? args : args[1..], spec);
+    return run();
 }
 catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException or FormatException or JsonException)
 {
@@ -70,9 +89,9 @@ catch (Exception e) when (e is ArgumentException or InvalidDataException or IOEx
 
 int Conformance()
 {
-    if (args.Contains("--golden"))
+    if (options.Has("--golden"))
     {
-        Gate2.Loaded l = Gate2.Load(OptionValue("--model-dir") ?? "models");
+        Gate2.Loaded l = Gate2.Load(options.Value("--model-dir") ?? "models");
         var m = new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256));
         Console.WriteLine(JsonSerializer.Serialize(Golden(c => (p, t) =>
             Recorder.Record(m, l.Tokenizer.Encode(c.Prompt), c.MaxNewTokens, c.TemperatureQ16, c.Seed, c.StopAtBos, p, t)), Gate3Json.Default.Gate3Golden));
@@ -83,7 +102,7 @@ int Conformance()
     IsaPath[] supported = [.. Int8MatMul.SupportedPaths()];
     Console.WriteLine($"Paths: {string.Join(", ", supported)}");
     int failures = 0;
-    if (OptionValue("--require") is string req)
+    if (options.Value("--require") is string req)
     {
         foreach (string p in req.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -95,7 +114,7 @@ int Conformance()
     // One key for the whole run, made fresh here. A real signer keeps its key; see keygen.
     var key = ReceiptSigningKey.Generate();
     Console.WriteLine($"Signing key for this run: {key.PublicKey.KeyIdHex}");
-    string? outDir = OptionValue("--receipts-out");
+    string? outDir = options.Value("--receipts-out");
     if (outDir is not null)
     {
         Directory.CreateDirectory(outDir);
@@ -119,17 +138,17 @@ int Conformance()
     Report(Gate3Check.Honest("synthetic sampled", Gate3Check.SyntheticSampled, Gate3Check.Synthetic, Gate3Check.SyntheticSampledHead, key, Keep("synthetic sampled")));
     Report(Gate3Check.Tampered("synthetic sampled", Gate3Check.SyntheticSampled(supported[^1]), Gate3Check.Synthetic, key));
 
-    if (args.Contains("--synthetic-only"))
+    if (options.Has("--synthetic-only"))
         return Finish(failures);
 
-    string dir = OptionValue("--model-dir") ?? "models";
+    string dir = options.Value("--model-dir") ?? "models";
     Gate2.Loaded loaded = Gate2.Load(dir);
     var model = new ReceiptModel(loaded.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256));
     Func<IsaPath, int, ReceiptChain> Recording(Gate2Case c) => (p, t) =>
         Recorder.Record(model, loaded.Tokenizer.Encode(c.Prompt), c.MaxNewTokens, c.TemperatureQ16, c.Seed, c.StopAtBos, p, t);
 
     Gate3Golden? golden = null;
-    if (OptionValue("--check") is string checkFile)
+    if (options.Value("--check") is string checkFile)
     {
         golden = JsonSerializer.Deserialize(File.ReadAllText(checkFile), Gate3Json.Default.Gate3Golden)!;
         if (golden.Format != ReceiptFormat.Format) { Console.WriteLine($"Golden file is for {golden.Format}, this build writes {ReceiptFormat.Format}"); failures++; }
@@ -182,15 +201,15 @@ static Gate3Golden Golden(Func<Gate2Case, Func<IsaPath, int, ReceiptChain>> reco
 
 int KeyGen()
 {
-    string dir = OptionValue("--out") ?? throw new ArgumentException("keygen needs --out DIR.");
+    string dir = options.Value("--out") ?? throw new ArgumentException("keygen needs --out DIR.");
     Directory.CreateDirectory(dir);
     string secret = Path.Combine(dir, "signing-key.json"), pub = Path.Combine(dir, "public-key.json");
     if (File.Exists(secret) || File.Exists(pub)) throw new IOException($"{dir} already has a key; not overwriting it.");
     string? password = PasswordFromEnvironment();
     var key = ReceiptSigningKey.Generate();
-    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-    if (!OperatingSystem.IsWindows() && !OperatingSystem.IsBrowser()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    using (var w = new StreamWriter(secret, options)) w.Write(password is null ? ReceiptFile.WriteSigningKey(key) : ReceiptFile.WriteSigningKey(key, password));
+    var secretFile = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+    if (!OperatingSystem.IsWindows() && !OperatingSystem.IsBrowser()) secretFile.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    using (var w = new StreamWriter(secret, secretFile)) w.Write(password is null ? ReceiptFile.WriteSigningKey(key) : ReceiptFile.WriteSigningKey(key, password));
     File.WriteAllText(pub, ReceiptFile.WritePublicKey(key.PublicKey));
     Console.WriteLine($"Key id {key.PublicKey.KeyIdHex}");
     Console.WriteLine(password is null
@@ -201,14 +220,14 @@ int KeyGen()
 
 int RecordCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
-    string output = OptionValue("--out") ?? throw new ArgumentException("record needs --out FILE.");
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
+    string output = options.Value("--out") ?? throw new ArgumentException("record needs --out FILE.");
     (ReceiptModel model, Tokenizer? tokenizer) = LoadModel() ?? throw new ArgumentException("record needs --model-dir, --model and --tokenizer, or --synthetic.");
-    int[] prompt = OptionValue("--tokens") is string t
+    int[] prompt = options.Value("--tokens") is string t
         ? [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
-        : tokenizer!.Encode(OptionValue("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
-    ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(OptionValue("--steps") ?? "256"), int.Parse(OptionValue("--temperature-q16") ?? "0"),
-        ulong.Parse(OptionValue("--seed") ?? "0"), !args.Contains("--no-stop-at-bos"), PathOption(), int.Parse(OptionValue("--threads") ?? "1"));
+        : tokenizer!.Encode(options.Value("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
+    ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
+        ulong.Parse(options.Value("--seed") ?? "0"), !options.Has("--no-stop-at-bos"), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
     if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos)));
@@ -219,9 +238,9 @@ int RecordCommand()
 int RotateCommand()
 {
     string? password = PasswordFromEnvironment();
-    var oldKey = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--old-key") ?? throw new ArgumentException("rotate needs --old-key FILE.")), password);
-    var newKey = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--new-key") ?? throw new ArgumentException("rotate needs --new-key FILE.")), password);
-    string output = OptionValue("--out") ?? throw new ArgumentException("rotate needs --out FILE.");
+    var oldKey = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--old-key") ?? throw new ArgumentException("rotate needs --old-key FILE.")), password);
+    var newKey = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--new-key") ?? throw new ArgumentException("rotate needs --new-key FILE.")), password);
+    string output = options.Value("--out") ?? throw new ArgumentException("rotate needs --out FILE.");
     SealedRotation rotation = oldKey.SealRotation(newKey);
     File.WriteAllText(output, ReceiptFile.WriteRotation(rotation));
     Console.WriteLine($"Wrote {output}: {oldKey.PublicKey.KeyIdHex[..16]} -> {newKey.PublicKey.KeyIdHex[..16]} (sealed by both keys)");
@@ -230,12 +249,12 @@ int RotateCommand()
 
 int RevokeCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("revoke needs --key FILE (the issuer's signing key).")), PasswordFromEnvironment());
-    string[] hexIds = (OptionValue("--revoke") ?? throw new ArgumentException("revoke needs --revoke KEYID[,KEYID...]."))
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--key") ?? throw new ArgumentException("revoke needs --key FILE (the issuer's signing key).")), PasswordFromEnvironment());
+    string[] hexIds = (options.Value("--revoke") ?? throw new ArgumentException("revoke needs --revoke KEYID[,KEYID...]."))
         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     if (hexIds.Length == 0) throw new ArgumentException("--revoke names no key ids.");
     byte[][] ids = [.. hexIds.Order().Select(ParseKeyId)];
-    string output = OptionValue("--out") ?? throw new ArgumentException("revoke needs --out FILE.");
+    string output = options.Value("--out") ?? throw new ArgumentException("revoke needs --out FILE.");
     SealedRevocation revocation = key.Seal(new KeyRevocation(key.PublicKey, ids));
     File.WriteAllText(output, ReceiptFile.WriteRevocation(revocation));
     Console.WriteLine($"Wrote {output}: {key.PublicKey.KeyIdHex[..16]} revokes {ids.Length} key(s) ({string.Join(", ", ids.Select(id => Convert.ToHexStringLower(id)[..12]))})");
@@ -248,10 +267,10 @@ byte[] ParseKeyId(string s) =>
 
 int LinkCommand()
 {
-    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(OptionValue("--key") ?? throw new ArgumentException("link needs --key FILE.")), PasswordFromEnvironment());
-    SealedReceipt previous = ReceiptFile.Read(File.ReadAllText(OptionValue("--previous") ?? throw new ArgumentException("link needs --previous RECEIPT.")));
-    SealedReceipt next = ReceiptFile.Read(File.ReadAllText(OptionValue("--next") ?? throw new ArgumentException("link needs --next RECEIPT.")));
-    string output = OptionValue("--out") ?? throw new ArgumentException("link needs --out FILE.");
+    var key = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--key") ?? throw new ArgumentException("link needs --key FILE.")), PasswordFromEnvironment());
+    SealedReceipt previous = ReceiptFile.Read(File.ReadAllText(options.Value("--previous") ?? throw new ArgumentException("link needs --previous RECEIPT.")));
+    SealedReceipt next = ReceiptFile.Read(File.ReadAllText(options.Value("--next") ?? throw new ArgumentException("link needs --next RECEIPT.")));
+    string output = options.Value("--out") ?? throw new ArgumentException("link needs --out FILE.");
     SealedReceiptLink link = key.Seal(new ReceiptLink(previous.Chain.HeadHash(), next.Chain.HeadHash()));
     File.WriteAllText(output, ReceiptFile.WriteReceiptLink(link));
     Console.WriteLine($"Wrote {output}: {Convert.ToHexStringLower(previous.Chain.HeadHash())[..16]} -> {Convert.ToHexStringLower(next.Chain.HeadHash())[..16]} sealed by {key.PublicKey.KeyIdHex[..16]}");
@@ -260,35 +279,30 @@ int LinkCommand()
 
 int VerifyCommand()
 {
-    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(OptionValue("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
-    ReplayMode mode = (OptionValue("--replay") ?? "full") switch
+    var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(options.Value("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
+    ReplayMode mode = (options.Value("--replay") ?? "full") switch
     {
         "full" => ReplayMode.Full,
         "steps" => ReplayMode.Steps,
         "none" => ReplayMode.None,
         string other => throw new ArgumentException($"--replay is full, steps or none, not {other}."),
     };
-    int[]? steps = OptionValue("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
+    int[]? steps = options.Value("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
     if (mode == ReplayMode.Steps && steps is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
+    if (mode != ReplayMode.Steps && steps is not null) throw new ArgumentException("--at needs --replay steps.");
     var models = new List<ReceiptModel> { Gate3Check.Synthetic };
     if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
 
     IReadOnlyList<ReceiptPublicKey> trustedKeys = [trusted];
-    var rotations = OptionValue("--rotations") is string rotationFiles
-        ? rotationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList()
-        : new List<SealedRotation>();
-    var revocations = OptionValue("--revocations") is string revocationFiles
-        ? revocationFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList()
-        : new List<SealedRevocation>();
+    var rotations = options.List("--rotations").Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList();
+    var revocations = options.List("--revocations").Select(f => ReceiptFile.ReadRevocation(File.ReadAllText(f))).ToList();
     if (rotations.Count > 0 || revocations.Count > 0)
     {
         trustedKeys = KeyRotationVerifier.Resolve(rotations, trustedKeys, revocations);
         Console.WriteLine($"Trust chain from {trusted.KeyIdHex[..16]}: {rotations.Count} rotation(s), {revocations.Count} revocation(s) -> {trustedKeys.Count} trusted key(s).");
     }
 
-    string[] files = [.. Positional()];
+    string[] files = [.. options.Files];
     if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; replay {mode.ToString().ToLowerInvariant()} on {PathOption()}");
     int failed = 0;
@@ -302,7 +316,7 @@ int VerifyCommand()
             readReceipts.Add(receipt);
             ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256));
             int[]? spot = steps is null ? null : [.. steps.Select(i => i < 0 ? receipt.Chain.Steps.Count + i : i)];
-            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, spot, PathOption(), int.Parse(OptionValue("--threads") ?? "1")));
+            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, spot, PathOption(), int.Parse(options.Value("--threads") ?? "1")));
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException)
         {
@@ -310,18 +324,17 @@ int VerifyCommand()
         }
         if (!result.Passed) failed++;
         Console.WriteLine(result.Passed ? $"PASS {file}" : $"FAIL {file}: {result.FirstFailure!.Name}: {result.FirstFailure.Detail}");
-        if (args.Contains("--verbose") || !result.Passed)
+        if (options.Has("--verbose") || !result.Passed)
             foreach (VerifyCheck c in result.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
     }
     bool chainFailed = false;
-    if (OptionValue("--links") is string linkFiles)
+    if (options.List("--links") is { Length: > 0 } linkFiles)
     {
-        var links = linkFiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(f => ReceiptFile.ReadReceiptLink(File.ReadAllText(f))).ToList();
+        var links = linkFiles.Select(f => ReceiptFile.ReadReceiptLink(File.ReadAllText(f))).ToList();
         VerifyResult chain = ReceiptLinkVerifier.Verify(readReceipts, links, trustedKeys);
         chainFailed = !chain.Passed;
         Console.WriteLine(chain.Passed ? "PASS receipt chain" : $"FAIL receipt chain: {chain.FirstFailure!.Name}: {chain.FirstFailure.Detail}");
-        if (args.Contains("--verbose") || chainFailed)
+        if (options.Has("--verbose") || chainFailed)
             foreach (VerifyCheck c in chain.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
     }
     Console.WriteLine(failed == 0 && !chainFailed ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED{(chainFailed ? ", and the receipt chain FAILED" : "")}.");
@@ -330,15 +343,15 @@ int VerifyCommand()
 
 (ReceiptModel Model, Tokenizer? Tokenizer)? LoadModel()
 {
-    if (args.Contains("--synthetic")) return (Gate3Check.Synthetic, SyntheticCheck.Tokenizer);
-    if (OptionValue("--model-dir") is string dir)
+    if (options.Has("--synthetic")) return (Gate3Check.Synthetic, SyntheticCheck.Tokenizer);
+    if (options.Value("--model-dir") is string dir)
     {
         Gate2.Loaded l = Gate2.Load(dir);
         return (new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256)), l.Tokenizer);
     }
-    if (OptionValue("--model") is string file)
+    if (options.Value("--model") is string file)
     {
-        string tokFile = OptionValue("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
+        string tokFile = options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
         byte[] tokBytes = File.ReadAllBytes(tokFile);
         var m = ReceiptModel.FromFiles(File.ReadAllBytes(file), tokBytes);
         return (m, Tokenizer.Parse(tokBytes, m.Model.Config.VocabSize));
@@ -348,38 +361,18 @@ int VerifyCommand()
 
 IsaPath PathOption()
 {
-    string? p = OptionValue("--path");
+    string? p = options.Value("--path");
     if (p is null) return Int8MatMul.SupportedPaths().Last();
     if (!Enum.TryParse(p, out IsaPath path) || !Int8MatMul.IsSupported(path)) throw new ArgumentException($"Path {p} is not supported here.");
     return path;
 }
 
-// Arguments after the command that are neither an option nor an option's value.
-IEnumerable<string> Positional()
-{
-    string[] flags = ["--synthetic", "--no-stop-at-bos", "--verbose"];
-    for (int i = 1; i < args.Length; i++)
-    {
-        if (flags.Contains(args[i])) continue;
-        if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
-        yield return args[i];
-    }
-}
-
 // The password for an encrypted signing key, from the environment variable --password-env names.
 string? PasswordFromEnvironment()
 {
-    if (OptionValue("--password-env") is not string name) return null;
+    if (options.Value("--password-env") is not string name) return null;
     return Environment.GetEnvironmentVariable(name) is { Length: > 0 } password ? password
         : throw new ArgumentException($"--password-env {name} names an environment variable that is not set or is empty.");
-}
-
-string? OptionValue(string name)
-{
-    int i = Array.IndexOf(args, name);
-    if (i < 0) return null;
-    if (i + 1 >= args.Length) throw new ArgumentException($"{name} needs a value.");
-    return args[i + 1];
 }
 
 static string Slug(string name) =>

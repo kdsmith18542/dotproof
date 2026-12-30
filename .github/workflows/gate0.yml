@@ -325,6 +325,30 @@ jobs:
           if gate4 verify-manifest --trust keys4/public-key.json --rotations rotation4.json --revocations revocation4.json --tiles tiles-rotated rotated.manifest.json; then
             echo "::error::A revoked key's manifest verified even with its revocation."; exit 1
           fi
+      - name: An option a command doesn't take is an error, not skipped
+        run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
+          gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
+          gate4 tiles --synthetic --tile-bytes 1024 --out tiles-options
+          d=manifests/manifests-ubuntu-24.04
+          v3=(gate3 verify --trust "$d/public-key.json" --synthetic "$d/synthetic.receipt.json")
+          m4=(gate4 verify-manifest --trust "$d/public-key.json" "$d/synthetic.manifest.json")
+          v4=(gate4 verify --trust "$d/public-key.json" --manifest "$d/synthetic.manifest.json" --tiles tiles-options "$d/synthetic.receipt.json")
+          # Each command passes as it stands, so the extra argument alone must make it fail.
+          "${v3[@]}"; "${m4[@]}"; "${v4[@]}"
+          rejects() {
+            local want=$1 code=0; shift
+            "$@" > rejected.txt 2>&1 || code=$?
+            if [ $code -ne 2 ] || ! grep -qF -- "$want" rejected.txt; then
+              cat rejected.txt; echo "::error::Expected exit code 2 and \"$want\", got exit code $code."; exit 1
+            fi
+          }
+          rejects "Unknown option --links for verify" "${v4[@]}" --links link.json
+          rejects "Unknown option --revocation for verify" "${v4[@]}" --revocation revocation4.json
+          rejects "Unknown option --revocation for verify" "${v3[@]}" --revocation revocation4.json
+          rejects "Unknown option --replay for verify-manifest" "${m4[@]}" --replay full
+          rejects "--at needs --replay steps" "${v4[@]}" --replay none --at 0
+          rejects "--at needs --replay steps" "${v3[@]}" --replay none --at 0
 
   coverage:
     name: every path ran
