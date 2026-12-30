@@ -11,7 +11,7 @@ using DotProof.Tools;
 // which is how tests/DotProof.Kernels.Tests/gate0-golden.json is produced.
 // CI also passes --require (paths this machine must have) and --paths-file (what it had); see below.
 // --check FILE also compares every path's hashes with a golden file, and --sweep runs the length, extreme-value and
-// blocking checks the unit tests make. The WebAssembly job uses both, because the test runner doesn't run there.
+// blocking checks the unit tests make, and those of attention's sums. The WebAssembly job uses both, because the test runner doesn't run there.
 CommandLine options;
 try
 {
@@ -100,10 +100,10 @@ if (options.Has("--sweep"))
     Console.WriteLine();
     foreach (IsaPath path in paths)
     {
-        var failures = Gate0Sweep.Failures(path).ToList();
+        List<string> failures = [.. Gate0Sweep.Failures(path), .. AttentionSweep.Failures(path)];
         foreach (string f in failures) Console.WriteLine($"DIFFERENT: {f}");
         mismatches += failures.Count;
-        Console.WriteLine($"Sweep {path,-10} {(failures.Count == 0 ? "same" : $"{failures.Count} failures")} (lengths 0-300, max K, {Gate0Sweep.Shapes.Count} shapes x threads {string.Join("/", Gate0Sweep.ThreadCounts)})");
+        Console.WriteLine($"Sweep {path,-10} {(failures.Count == 0 ? "same" : $"{failures.Count} failures")} (lengths 0-300, max K, {Gate0Sweep.Shapes.Count} shapes x threads {string.Join("/", Gate0Sweep.ThreadCounts)}, and attention sums)");
     }
 }
 

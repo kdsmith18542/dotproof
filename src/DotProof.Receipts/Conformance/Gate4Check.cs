@@ -126,7 +126,7 @@ public static class Gate4Check
                 IsaPath path = paths[k % paths.Length];
                 int threads = k == 0 ? 1 : k % 5 == 4 ? 4 : 1;
                 k++;
-                BudgetPlan plan = BudgetPlanner.PlanFor(m, run, resident, chunk);
+                BudgetPlan plan = BudgetPlanner.PlanFor(m, run with { MaxThreads = threads }, resident, chunk);
                 var weights = new TiledWeights(m, store, resident);
                 var t = new Transformer(weights, path, threads, plan.Positions);
                 string logits = Generator.Run(t, s.Prompt, s.Steps, new Sampler(), stopAtBos: false, prefillChunk: chunk).LogitsSha256;

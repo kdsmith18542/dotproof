@@ -28,7 +28,7 @@ using DotProof.Tools;
 // Commands:
 //   tiles --out DIR [--tile-bytes N] [--key FILE --manifest FILE] [--password-env VAR] MODEL
 //          split MODEL into tiles in DIR; with --key, also write a manifest signed by that key
-//   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling]
+//   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling] [--threads N]
 //   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
 //          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos | --stop-tokens 0,2] [--path P] [--threads N]
@@ -62,7 +62,7 @@ try
             ["--out", "--tile-bytes", "--key", "--manifest", "--password-env", "--model-dir", "--model", "--tokenizer"],
             ["--synthetic"]), TilesCommand),
         "plan" => (new CommandSpec(
-            ["--manifest", "--prompt-tokens", "--tokens", "--steps", "--memory", "--max-macs"],
+            ["--manifest", "--prompt-tokens", "--tokens", "--steps", "--memory", "--max-macs", "--threads"],
             ["--sampling"]), PlanCommand),
         "verify-manifest" => (new CommandSpec(
             ["--trust", "--tiles", "--tile-cache", "--rotations", "--revocations"],
@@ -222,7 +222,7 @@ int PlanCommand()
     ModelManifest m = ManifestFile.Read(File.ReadAllText(options.Value("--manifest") ?? throw new ArgumentException("plan needs --manifest FILE."))).Manifest;
     int prompt = options.Value("--tokens") is string t ? t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length
         : int.Parse(options.Value("--prompt-tokens") ?? throw new ArgumentException("plan needs --prompt-tokens N or --tokens \"1 2 3\"."));
-    var run = new RunShape(prompt, int.Parse(options.Value("--steps") ?? "256"), options.Has("--sampling"));
+    var run = new RunShape(prompt, int.Parse(options.Value("--steps") ?? "256"), options.Has("--sampling"), ThreadsOption());
     BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(Bytes(options.Value("--memory") ?? throw new ArgumentException("plan needs --memory BYTES.")),
         options.Value("--max-macs") is string macs ? long.Parse(macs) : null));
     Console.WriteLine("(planned from the manifest's config alone; its seal is not checked)");
@@ -273,13 +273,13 @@ int RecordCommand()
         prompt = tokenizer.Encode(options.Value("--prompt") ?? throw new ArgumentException("--tokenizer needs --prompt TEXT."));
     }
     int steps = int.Parse(options.Value("--steps") ?? "256"), temperature = int.Parse(options.Value("--temperature-q16") ?? "0");
-    var run = new RunShape(prompt.Length, steps, temperature > 0);
+    var run = new RunShape(prompt.Length, steps, temperature > 0, ThreadsOption());
     BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(options.Value("--memory") is string mem ? Bytes(mem) : long.MaxValue));
     PrintPlan(m, run, plan);
     if (!plan.Fits) return 1;
     var model = ReceiptModel.FromManifest(manifest, store, plan.ResidentLayers);
     ReceiptChain chain = Recorder.Record(model, prompt, steps, temperature, ulong.Parse(options.Value("--seed") ?? "0"),
-        StopTokensOption(m), PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk);
+        StopTokensOption(m), PathOption(), ThreadsOption(), plan.PrefillChunk);
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     var weights = (TiledWeights)model.Model;
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
@@ -319,7 +319,7 @@ int VerifyCommand()
             if (!h.ModelSha256.AsSpan().SequenceEqual(m.ModelSha256))
                 throw new InvalidDataException("The receipt is for another model than the manifest names.");
             int count = receipt.Chain.Steps.Count;
-            var run = new RunShape(h.PromptTokens.Length, Math.Max(1, count), h.TemperatureQ16 > 0);
+            var run = new RunShape(h.PromptTokens.Length, Math.Max(1, count), h.TemperatureQ16 > 0, ThreadsOption());
             BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(memory));
             Console.WriteLine($"{file}: {plan.ResidentLayers} of {m.Config.Layers} layers resident, prompt batches of {plan.PrefillChunk}, {plan.Memory.Total} bytes");
             if (!plan.Fits) throw new ArgumentException($"Can't replay within the budget: {plan.Reason}.");
@@ -331,7 +331,7 @@ int VerifyCommand()
                 "steps" => (ReplayMode.Steps, at!.Select(i => i < 0 ? count + i : i).ToArray()),
                 _ => (ReplayMode.Steps, SpotSteps(m, h, count, spotSeed)),
             };
-            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, steps, PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk));
+            result = Verifier.Verify(receipt, new VerifyOptions(trustedKeys, model, mode, steps, PathOption(), ThreadsOption(), plan.PrefillChunk));
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or TileException)
         {
@@ -440,6 +440,8 @@ IReadOnlyList<int> StopTokensOption(ModelManifest m)
     if (options.Has("--no-stop-at-bos")) throw new ArgumentException("--stop-tokens already replaces the manifest's stop tokens; don't add --no-stop-at-bos.");
     return [.. s.Split(',').Select(int.Parse)];
 }
+
+int ThreadsOption() => int.Parse(options.Value("--threads") ?? "1");
 
 IsaPath PathOption()
 {
