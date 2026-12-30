@@ -1,0 +1,87 @@
+Rivers change the land in two ways at once. Where the water runs fast, it picks up sand, gravel and even large stones, and these grind away at the bed like coarse paper on wood. Where the water slows down, it can no longer carry the load, so the heaviest pieces settle first and the finest mud settles last. Over thousands of years this simple rule builds wide valleys, winding bends and flat plains near the sea.
+
+A bend in a river tends to grow. The current is quicker on the outside of the curve, so the outer bank is worn away, while the inner bank gains a small beach of sand. In time the loop becomes so tight that a flood breaks through its narrow neck. The river then takes the shorter path, and the old loop is left behind as a curved lake. Farmers often value the land around these lakes because the soil is deep and holds water well, although it is also the first to flood in a wet spring.
+
+People have tried to hold rivers in place with walls and dams. These works protect towns and store water for dry months, but they also trap the sand and mud that used to reach the coast. Without new material, beaches and deltas slowly shrink. For this reason some countries now open their dams for a few days each year, so that the river can move its load downstream as it did before.
+===
+"You're late," said Marta, without looking up from the engine.
+
+"The bridge was closed again," Tom answered. He put the paper bag on the bench and shook the rain from his coat. "I had to walk all the way around by the mill. Did you find out what's wrong with it?"
+
+"I found out what isn't wrong with it." She wiped her hands on a rag that was no cleaner than they were. "The pump is fine. The belt is fine. I even took the filter apart, and there was nothing in it but a dead moth."
+
+Tom laughed, but only for a moment. The boat had to be in the water by Friday, and it was already Wednesday evening. He sat down on an empty crate and opened the bag. The smell of warm bread filled the shed.
+
+"Eat first," he said. "My grandfather used to say that nobody ever fixed anything while they were hungry."
+
+"Your grandfather sold hats."
+
+"He sold a lot of hats."
+
+Marta took a piece of bread and leaned against the wall. Outside, the wind pushed the small boats against the dock, and the ropes creaked. She looked at the engine for a long time, the way a person looks at a friend who is keeping a secret. Then she put the bread down, picked up her lamp, and bent over the fuel line.
+
+"Tom," she said quietly, "hand me the small wrench. I think I know where the air is getting in."
+===
+How to grow tomatoes on a balcony
+
+You do not need a garden to grow good tomatoes. A sunny balcony, a few large pots and some patience are enough.
+
+1. Choose a small variety. Cherry tomatoes do better in pots than large ones, and they ripen earlier.
+2. Use a pot that holds at least 20 liters. Make sure it has holes in the bottom so that extra water can drain.
+3. Fill the pot with fresh potting soil and mix in a handful of compost.
+4. Plant the young tomato deep, so that the soil covers the lowest leaves. New roots will grow from the buried stem.
+5. Put a stake next to the plant and tie the stem to it loosely every 15 to 20 centimeters.
+6. Water in the morning, at the base of the plant. Try to keep the leaves dry, because wet leaves can lead to disease.
+
+After about four weeks, begin to feed the plant once a week with a liquid fertilizer. Remove the small shoots that grow between the main stem and the side branches, since they take energy away from the fruit. If the lower leaves turn yellow, cut them off with clean scissors.
+
+Most plants will give ripe fruit 60 to 80 days after planting. Pick the tomatoes when they are fully red and slightly soft. Do not store them in the refrigerator, because the cold spoils their flavor. If frost is expected, pick the green tomatoes and let them ripen indoors next to a banana.
+===
+def moving_average(values, window):
+    """Return the average of each run of `window` consecutive values."""
+    if window <= 0:
+        raise ValueError("window must be positive")
+    if window > len(values):
+        return []
+
+    result = []
+    total = sum(values[:window])
+    result.append(total / window)
+    for i in range(window, len(values)):
+        total += values[i] - values[i - window]
+        result.append(total / window)
+    return result
+
+
+def read_temperatures(path):
+    """Read one temperature per line, skipping blank lines and comments."""
+    temperatures = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            temperatures.append(float(line))
+    return temperatures
+
+
+if __name__ == "__main__":
+    temperatures = read_temperatures("temperatures.txt")
+    for average in moving_average(temperatures, 7):
+        print(f"{average:.1f}")
+===
+Question: A train leaves a station at 9:15 and travels at 80 kilometers per hour. A second train leaves the same station at 9:45 and follows it at 100 kilometers per hour. When does the second train catch up?
+
+Answer: The first train has a head start of 30 minutes. In that time it travels half of 80, which is 40 kilometers. The second train is faster by 100 - 80 = 20 kilometers per hour, so it closes the gap at that speed. It needs 40 / 20 = 2 hours to close 40 kilometers. Two hours after 9:45 is 11:45, so the second train catches up at 11:45.
+
+We can check this result. By 11:45 the first train has been moving for 2.5 hours and has covered 2.5 x 80 = 200 kilometers. The second train has been moving for 2 hours and has covered 2 x 100 = 200 kilometers. Both distances are the same, so the answer is correct.
+
+Question: What would change if the second train left at 10:15 instead?
+
+Answer: The head start would be one hour, or 80 kilometers. Closing that gap at 20 kilometers per hour takes 4 hours, so the trains would meet at 14:15, after 400 kilometers. Doubling the head start doubles the time needed, because the difference in speed stays the same.
+===
+The history of the printed book is often told as the story of one machine, but it depended on several older inventions. Paper had reached Europe from China by way of the Islamic world, and by the fourteenth century there were paper mills in Italy, France and Germany. Paper was much cheaper than parchment, which was made from animal skin. Oil-based ink, borrowed from painters, stuck to metal better than the thin ink used by scribes. The screw press had long been used to make wine and olive oil.
+
+What was new in Mainz around 1450 was the way these parts were joined, together with a method for casting large numbers of identical metal letters. The letters could be arranged into a page, printed several hundred times, and then taken apart and used again. A scribe might need more than a year to copy a long book by hand. A print shop could make hundreds of copies in the same time.
+
+The effects were wide but not immediate. Early printed books were still expensive, and many looked just like handwritten ones, because buyers expected them to. Within fifty years, however, there were presses in more than two hundred towns. Prices fell, and new kinds of readers appeared: merchants, craftsmen and students. Mistakes spread more quickly too, but so did corrections, since a scholar in one city could now point to the same line on the same page as a scholar in another.

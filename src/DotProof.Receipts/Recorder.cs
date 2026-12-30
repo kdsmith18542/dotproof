@@ -24,6 +24,14 @@ public sealed record ReceiptModel(IModelWeights Model, byte[] ModelSha256, byte[
     public static ReceiptModel FromFiles(byte[] checkpointFile, byte[] tokenizerFile, ModelSettings? settings = null) =>
         new(QuantizedModel.FromCheckpoint(Llama2Checkpoint.Parse(checkpointFile), settings), SHA256.HashData(checkpointFile), SHA256.HashData(tokenizerFile));
 
+    /// <summary>Builds the integer model from a Hugging Face Llama's open safetensors file and hashes both files. The config's settings are part of the integer model's hash.</summary>
+    /// <param name="config">The shape and settings, from <see cref="HuggingFaceLlama.ParseConfig"/>.</param>
+    public static ReceiptModel FromHuggingFace(SafetensorsFile weights, ModelConfig config, byte[] tokenizerFile)
+    {
+        ArgumentNullException.ThrowIfNull(weights);
+        return new(QuantizedModel.FromSafetensors(weights, config), weights.Sha256(), SHA256.HashData(tokenizerFile));
+    }
+
     /// <summary>
     /// The model a signed manifest describes, read from <paramref name="store"/> with <paramref name="residentLayers"/>
     /// layers kept in memory. The file hashes come from the manifest, so check the manifest with

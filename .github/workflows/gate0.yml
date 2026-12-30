@@ -358,6 +358,48 @@ jobs:
           rejects "--at needs --replay steps" "${v4[@]}" --replay none --at 0
           rejects "--at needs --replay steps" "${v3[@]}" --replay none --at 0
 
+  # SmolLM2-135M, a general-purpose model, end to end: every path must give the pinned receipt, the sealed receipt must
+  # verify, and the x64 log reports the accuracy the integer model loses against the float one (the integer numbers are
+  # the same on every machine). The model is 270 MB, so it runs only here; it is cached, and checked by SHA-256 whether it came from the cache or from Hugging Face.
+  smollm2:
+    name: SmolLM2-135M on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            require: Scalar,Avx2
+            accuracy: --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt
+          - os: ubuntu-24.04-arm
+            require: Scalar,AdvSimd,ArmDot
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models/smollm2-135m
+          key: smollm2-135m-${{ hashFiles('src/DotProof.Model/SmolLM2.cs') }}
+      - name: Download the model if it isn't cached
+        run: dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --fetch-only
+      - name: Run it on every path, seal and verify a receipt, and report accuracy
+        run: >-
+          dotnet run -c Release --project tools/DotProof.SmolLM2 -- --require ${{ matrix.require }}
+          --check tests/DotProof.Kernels.Tests/smollm2-golden.json --receipt-out receipt-smollm2
+          ${{ matrix.accuracy }}
+      - name: Verify the receipt with the Gate 3 runner
+        run: >-
+          dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust receipt-smollm2/public-key.json
+          --model models/smollm2-135m/model.safetensors --config models/smollm2-135m/config.json
+          --tokenizer models/smollm2-135m/tokenizer.json receipt-smollm2/smollm2-135m.receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smollm2-receipt-${{ matrix.os }}
+          path: receipt-smollm2
+          if-no-files-found: error
+
   coverage:
     name: every path ran
     needs: [cross-isa, wasm]

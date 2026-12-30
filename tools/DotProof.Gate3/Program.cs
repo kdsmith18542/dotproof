@@ -29,7 +29,8 @@ using DotProof.Tools;
 //          history and process lists would keep)
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
 //          [--seed N] [--no-stop-at-bos | --stop-tokens 0,2] [--path P] [--threads N] [--password-env VAR]
-//          (the run stops at BOS unless told otherwise; --stop-tokens lists the token ids to stop at instead)
+//          (the run stops at BOS, or at a Hugging Face model's own stop tokens, unless told otherwise; --stop-tokens
+//          lists the token ids to stop at instead)
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
 //          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
@@ -46,6 +47,7 @@ using DotProof.Tools;
 //          is encrypted, is the one in VAR, for both)
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
+// --model F --config C --tokenizer T (a Hugging Face Llama: its .safetensors file, config.json and tokenizer.json),
 // or --synthetic (the built-in synthetic model). verify also knows both synthetic models, and with --replay none
 // it needs no model. verify trusts only the key in --trust (and keys a valid rotation chain leads to from it),
 // never the key inside a receipt.
@@ -63,10 +65,10 @@ try
             ["--out", "--password-env"],
             []), KeyGen),
         "record" => (new CommandSpec(
-            ["--key", "--out", "--model-dir", "--model", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env"],
+            ["--key", "--out", "--model-dir", "--model", "--config", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env"],
             ["--synthetic", "--no-stop-at-bos"]), RecordCommand),
         "verify" => (new CommandSpec(
-            ["--trust", "--model-dir", "--model", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
+            ["--trust", "--model-dir", "--model", "--config", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
             ["--synthetic", "--verbose"], Files: true), VerifyCommand),
         "rotate" => (new CommandSpec(
             ["--old-key", "--new-key", "--out", "--password-env"],
@@ -229,15 +231,15 @@ int RecordCommand()
 {
     var key = ReceiptFile.ReadSigningKey(File.ReadAllText(options.Value("--key") ?? throw new ArgumentException("record needs --key FILE.")), PasswordFromEnvironment());
     string output = options.Value("--out") ?? throw new ArgumentException("record needs --out FILE.");
-    (ReceiptModel model, Tokenizer? tokenizer) = LoadModel() ?? throw new ArgumentException("record needs --model-dir, --model and --tokenizer, or --synthetic.");
+    LoadedModel loaded = LoadModel() ?? throw new ArgumentException("record needs --model-dir, --model and --tokenizer, or --synthetic.");
     int[] prompt = options.Value("--tokens") is string t
         ? [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
-        : tokenizer!.Encode(options.Value("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
-    ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
-        ulong.Parse(options.Value("--seed") ?? "0"), StopTokensOption(), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
+        : loaded.Encode(options.Value("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
+    ReceiptChain chain = Recorder.Record(loaded.Model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
+        ulong.Parse(options.Value("--seed") ?? "0"), StopTokensOption(loaded.StopTokens), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
-    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos && !chain.Header.StopTokens.Contains(x))));
+    Console.WriteLine(loaded.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => !chain.Header.StopTokens.Contains(x))));
     Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
     return 0;
 }
@@ -298,7 +300,7 @@ int VerifyCommand()
     if (mode == ReplayMode.Steps && steps is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
     if (mode != ReplayMode.Steps && steps is not null) throw new ArgumentException("--at needs --replay steps.");
     var models = new List<ReceiptModel>(Gate3Check.BuiltIn);
-    if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
+    if (LoadModel() is LoadedModel loaded) models.Insert(0, loaded.Model);
 
     IReadOnlyList<ReceiptPublicKey> trustedKeys = [trusted];
     var rotations = options.List("--rotations").Select(f => ReceiptFile.ReadRotation(File.ReadAllText(f))).ToList();
@@ -348,28 +350,36 @@ int VerifyCommand()
     return failed == 0 && !chainFailed ? 0 : 1;
 }
 
-(ReceiptModel Model, Tokenizer? Tokenizer)? LoadModel()
+LoadedModel? LoadModel()
 {
-    if (options.Has("--synthetic")) return (Gate3Check.Synthetic, SyntheticCheck.Tokenizer);
+    if (options.Has("--synthetic")) return LoadedModel.Llama2C(Gate3Check.Synthetic, SyntheticCheck.Tokenizer);
     if (options.Value("--model-dir") is string dir)
     {
         Gate2.Loaded l = Gate2.Load(dir);
-        return (new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256)), l.Tokenizer);
+        return LoadedModel.Llama2C(new ReceiptModel(l.Model, Convert.FromHexString(Gate2.ModelSha256), Convert.FromHexString(Gate2.TokenizerSha256)), l.Tokenizer);
     }
     if (options.Value("--model") is string file)
     {
         string tokFile = options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer.");
         byte[] tokBytes = File.ReadAllBytes(tokFile);
+        if (options.Value("--config") is string configFile)
+        {
+            HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile));
+            using SafetensorsFile weights = SafetensorsFile.Open(file);
+            var tokenizer = ByteLevelTokenizer.Parse(tokBytes, llama.Config.VocabSize);
+            return new LoadedModel(ReceiptModel.FromHuggingFace(weights, llama.Config, tokBytes), tokenizer.Encode, (_, tokens) => tokenizer.Decode(tokens), llama.StopTokens);
+        }
         var m = ReceiptModel.FromFiles(File.ReadAllBytes(file), tokBytes);
-        return (m, Tokenizer.Parse(tokBytes, m.Model.Config.VocabSize));
+        return LoadedModel.Llama2C(m, Tokenizer.Parse(tokBytes, m.Model.Config.VocabSize));
     }
+    if (options.Value("--config") is not null) throw new ArgumentException("--config needs --model.");
     return null;
 }
 
-// The tokens record stops at: --stop-tokens, none with --no-stop-at-bos, or BOS.
-IReadOnlyList<int> StopTokensOption()
+// The tokens record stops at: --stop-tokens, none with --no-stop-at-bos, or the model's own.
+IReadOnlyList<int> StopTokensOption(IReadOnlyList<int> modelStops)
 {
-    if (options.Value("--stop-tokens") is not string s) return options.Has("--no-stop-at-bos") ? [] : StopTokens.Llama2C;
+    if (options.Value("--stop-tokens") is not string s) return options.Has("--no-stop-at-bos") ? [] : modelStops;
     if (options.Has("--no-stop-at-bos")) throw new ArgumentException("--stop-tokens already replaces BOS; don't add --no-stop-at-bos.");
     return [.. s.Split(',').Select(int.Parse)];
 }
@@ -392,6 +402,15 @@ string? PasswordFromEnvironment()
 
 static string Slug(string name) =>
     string.Join('-', name.ToLowerInvariant().Split(name.Where(ch => !char.IsAsciiLetterOrDigit(ch)).Distinct().ToArray(), StringSplitOptions.RemoveEmptyEntries));
+
+/// <summary>A model to record or verify with, and its tokenizer.</summary>
+/// <param name="Decode">Text of some tokens, given the token before them.</param>
+/// <param name="StopTokens">The tokens the model itself stops at.</param>
+internal sealed record LoadedModel(ReceiptModel Model, Func<string, int[]> Encode, Func<int, IEnumerable<int>, string> Decode, IReadOnlyList<int> StopTokens)
+{
+    public static LoadedModel Llama2C(ReceiptModel model, Tokenizer tokenizer) =>
+        new(model, tokenizer.Encode, (previous, tokens) => tokenizer.Decode(previous, tokens.Where(t => t != Tokenizer.Bos)), DotProof.Model.StopTokens.Llama2C);
+}
 
 /// <summary>The golden file: for each Gate 2 case, the head hash every machine's receipt must have.</summary>
 internal sealed record Gate3Golden(
