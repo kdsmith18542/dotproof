@@ -4,17 +4,27 @@ Bit-exact integer LLM kernels for .NET 11, with signed receipts that anyone can 
 
 DotProof runs quantized model layers using integer arithmetic only. Integer addition gives the same answer in any order, so every CPU (x64, Arm64) and WebAssembly produces the same bits. Because of that, a receipt for any decode step can be recomputed and checked on a different machine.
 
-Planned components: integer kernels, a conformance harness, a budget planner and tile store, an F# contract compiler for typed plan and tool contracts, hash-chained receipts signed with both ML-DSA-65 (post-quantum) and Ed25519, and a verifier.
+Built so far: integer kernels, a conformance harness, a budget planner and tile store, hash-chained receipts signed with both ML-DSA-65 (post-quantum) and Ed25519, and a verifier. Planned but not started: an F# contract compiler for typed plan and tool contracts.
 
 ## Status
 
 | Gate | Goal | State |
 | --- | --- | --- |
-| 0 | int8 matmul bit-identical across ISAs | In progress |
-| 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | In progress |
-| 2 | One small model end to end, identical tokens on x64 and Arm64 | In progress |
-| 3 | Receipts and verifier | In progress |
-| 4 | Budget planner, tile store, signed manifests | In progress |
+| 0 | int8 matmul bit-identical across ISAs | Done |
+| 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | Done |
+| 2 | One small model end to end, identical tokens on x64 and Arm64 | Done, for stories260K |
+| 3 | Receipts and verifier | Done |
+| 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
+
+Added since Gate 4: a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+
+Not built yet:
+
+- the F# contract compiler
+- checkpoint formats other than llama2.c's legacy float32 one; stories260K is the only trained model the tests and CI run
+- a network tile store and prefetching
+- timestamps in receipts, and any way to fetch, date or expire a revocation list
+- a tagged release or published packages
 
 ## Gate 0
 
@@ -73,7 +83,7 @@ Every result is rounded half up (add half a step, then shift right) and clamped 
 
 The lookup tables (2^(j/256), cos and sin, RoPE frequencies) are built at startup with 128-bit `BigInteger` arithmetic, so they are the same everywhere; tests also check that the 2^(j/256) table is correctly rounded and that the cos and sin tables have their exact symmetries. These operations are linear in their input, so they have one scalar implementation and no per-ISA paths.
 
-`tests/DotProof.Kernels.Tests/gate1-golden.json` holds SHA-256 hashes of 31 cases (the tables, normal inputs, zeros, int32 extremes, positions up to 2^31 − 1). CI runs them on every machine, and checks each operation against a double-precision reference within the bounds above.
+`tests/DotProof.Kernels.Tests/gate1-golden.json` holds SHA-256 hashes of 31 cases (the tables, normal inputs, zeros, int32 extremes, positions up to 2^31 − 1). CI runs them on every machine, and checks each operation against a double-precision reference, with limits just above the errors in the table: 0.51 Q16.16 steps, and 1 Q30 step for softmax.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate1                  # hashes, accuracy, timings
@@ -160,11 +170,11 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 **Cache.** A `CachingTileStore` wraps any store with a byte-bounded in-memory LRU cache: a tile read through it — the pass that hashes the integer model, each streamed layer load, a later receipt checked in the same process — is served from memory instead of the store, and the least recently used tile is evicted first. The planner's predicted reads are unchanged, because the `TileReader` still counts every tile it is handed, cache hits included; the cache reports how many tiles and bytes it actually fetched underneath. The Gate 4 runner's `--tile-cache BYTES` turns it on for `record`, `verify` and `verify-manifest`, sharing one cache across every receipt an invocation checks. A tile larger than the cache, or larger than the caller's buffer, is never cached, and a missing tile is never counted or cached. A cached tile is still checked against its manifest id by the `TileReader` on every use, so a cache cannot change the bits either; the tests check that two runs through one cache give the pinned receipt head while the second reads nothing from the underlying store.
 
-These are my design choices; the roadmap names only the gate. Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer.
+Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer. A tile cache isn't counted either: its bytes come on top of the budget.
 
-**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. An in-memory cache (below) stops streamed layers being re-read from the underlying store within a process, but they are still loaded into the layer buffer on every forward pass.
+**What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. The in-memory cache (above) can save re-reading streamed layers from the underlying store within a process, but when two or more layers are streamed, each is still loaded into the layer buffer on every forward pass.
 
-The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and another runner verifies them all against tiles it builds itself.
+The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and three other runners verify them all against tiles they build themselves.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate4 -- --check tests/DotProof.Kernels.Tests/gate4-golden.json   # model from the Gate 2 runner's --fetch
@@ -217,7 +227,7 @@ A revocation list is a snapshot a verifier must be given; DotProof does not fetc
 
 ## Receipt links
 
-Receipts can be chained without changing them: a link statement (`dotproof-receipt-link/1`) binds one receipt's head hash to the next receipt's, sealed by a signer in its own domain (`dotproof-receipt-link/1` — again, no seal crosses domains). `verify --links` checks, for the receipts in the order given, that there is one trusted-sealed link between each consecutive pair and that every link's heads are exactly those receipts' heads. The linking key need not be the receipts' signer — a pinned root, or a key resolved from it through rotations, can link receipts sealed by its successor. Old receipts link as well as new, since nothing in them changed.
+Receipts can be chained without changing them: a link statement (`dotproof-receipt-link/1`) binds one receipt's head hash to the next receipt's, sealed by a signer in its own domain (`dotproof-receipt-link/1` — again, no seal crosses domains). The Gate 3 runner's `verify --links` checks, for the receipts in the order given, that there is one trusted-sealed link between each consecutive pair and that every link's heads are exactly those receipts' heads. The linking key need not be the receipts' signer — a pinned root, or a key resolved from it through rotations, can link receipts sealed by its successor. Old receipts link as well as new, since nothing in them changed.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate3 -- link --key keys/signing-key.json --previous first.receipt.json --next second.receipt.json --out link.json
