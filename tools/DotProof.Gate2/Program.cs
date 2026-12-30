@@ -23,8 +23,8 @@ using DotProof.Tools;
 //   --model F --tokenizer T   run any legacy llama2.c model and tokenizer instead (no SHA check, no golden file)
 //   --prompt TEXT --steps N   with --model: the prompt and number of tokens (greedy)
 //   --model F --config C      load a Hugging Face Llama (F is a .safetensors file, C its config.json) and print its shape,
-//                             settings and hashes; add --tokenizer T (its tokenizer.json), --prompt TEXT and --steps N
-//                             to run it on text (greedy)
+//                             settings and hashes; add --tokenizer T (its tokenizer.json), --prompt TEXT, --steps N
+//                             and --compare-float N to run it on text (greedy)
 CommandLine options;
 try
 {
@@ -42,17 +42,12 @@ if (options.Value("--model") is string anyModel)
     if (options.Value("--config") is string configFile)
     {
         string? tokenizerFile = options.Value("--tokenizer");
-        if (options.Value("--compare-float") is not null)
-        {
-            Console.Error.WriteLine("error: --compare-float doesn't work with --config.");
-            return 2;
-        }
-        if (tokenizerFile is null && new[] { "--prompt", "--steps" }.FirstOrDefault(o => options.Value(o) is not null) is string extra)
+        if (tokenizerFile is null && new[] { "--prompt", "--steps", "--compare-float" }.FirstOrDefault(o => options.Value(o) is not null) is string extra)
         {
             Console.Error.WriteLine($"error: with --config, {extra} needs --tokenizer.");
             return 2;
         }
-        return RunHuggingFace(anyModel, configFile, tokenizerFile, options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"));
+        return RunHuggingFace(anyModel, configFile, tokenizerFile, options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
     }
     return RunAny(anyModel, options.Value("--tokenizer") ?? throw new ArgumentException("--model needs --tokenizer."),
         options.Value("--prompt") ?? "", int.Parse(options.Value("--steps") ?? "64"), int.Parse(options.Value("--compare-float") ?? "0"));
@@ -171,7 +166,7 @@ if (options.Value("--compare-float") is string cf)
     Console.WriteLine();
     int steps = int.Parse(cf);
     foreach (string prompt in Gate2.Cases.Select(c => c.Prompt).Distinct())
-        CompareFloat(loaded.Checkpoint, loaded.Model, loaded.Tokenizer, prompt, steps);
+        CompareFloat(_ => new FloatReference(loaded.Checkpoint), loaded.Model, prompt, loaded.Tokenizer.Encode(prompt), StopTokens.Llama2C, steps);
 }
 
 if (goldenFile is not null && failures > 0)
@@ -219,12 +214,13 @@ static async Task Fetch(string dir)
 }
 
 // Runs the prompt greedily through both models and reports where their tokens first part and how far the logits drift.
-static void CompareFloat(Llama2Checkpoint ck, QuantizedModel model, Tokenizer tok, string prompt, int steps)
+// floatWith gives the float model with room for that many positions.
+static void CompareFloat(Func<int, FloatReference> floatWith, QuantizedModel model, string prompt, int[] tokens, IReadOnlyList<int> stopTokens, int steps)
 {
-    int[] tokens = tok.Encode(prompt);
-    var intModel = new Transformer(model);
-    var floatModel = new FloatReference(ck);
-    var intLogits = new int[ck.Config.VocabSize];
+    int positions = Math.Min(tokens.Length + steps, model.Config.SeqLen);
+    var intModel = new Transformer(model, Int8MatMul.SupportedPaths().Last(), maxPositions: positions);
+    FloatReference floatModel = floatWith(positions);
+    var intLogits = new int[model.Config.VocabSize];
     double[] fl = [];
     for (int p = 0; p < tokens.Length; p++)
     {
@@ -235,7 +231,7 @@ static void CompareFloat(Llama2Checkpoint ck, QuantizedModel model, Tokenizer to
     int agree = 0, firstDiff = -1, n = 0;
     double maxErr = 0, sumErr = 0, maxLogit = 0;
     int pos = tokens.Length;
-    for (int s = 0; s < steps && pos < ck.Config.SeqLen; s++, pos++)
+    for (int s = 0; s < steps && pos < positions; s++, pos++)
     {
         int fTok = ArgMax(fl), iTok = Sampler.ArgMax(intLogits);
         if (fTok == iTok) agree++; else if (firstDiff < 0) firstDiff = s;
@@ -247,7 +243,7 @@ static void CompareFloat(Llama2Checkpoint ck, QuantizedModel model, Tokenizer to
             maxLogit = Math.Max(maxLogit, Math.Abs(fl[i]));
             n++;
         }
-        if (fTok == Tokenizer.Bos) { s++; break; }
+        if (stopTokens.Contains(fTok)) { s++; break; }
         intModel.Forward([fTok], pos, intLogits);
         fl = floatModel.Forward(fTok, pos);
     }
@@ -262,7 +258,7 @@ static int ArgMax(double[] v)
     return b;
 }
 
-static int RunHuggingFace(string modelFile, string configFile, string? tokenizerFile, string prompt, int steps)
+static int RunHuggingFace(string modelFile, string configFile, string? tokenizerFile, string prompt, int steps, int compare)
 {
     try
     {
@@ -282,6 +278,7 @@ static int RunHuggingFace(string modelFile, string configFile, string? tokenizer
         if (promptTokens.Length == 0) throw new ArgumentException("The prompt is empty, and this tokenizer adds no start token.");
         (GenerationResult result, int failures) = RunPaths(model, promptTokens, steps, llama.StopTokens);
         Console.WriteLine($"text: {tok.Decode(result.Tokens)}");
+        if (compare > 0) CompareFloat(n => FloatReference.FromSafetensors(file, c, n, Environment.ProcessorCount), model, prompt, promptTokens, llama.StopTokens, compare);
         return failures == 0 ? 0 : 1;
     }
     catch (Exception e) when (e is InvalidDataException or ArgumentException)
@@ -320,7 +317,7 @@ static int RunAny(string modelFile, string tokFile, string prompt, int steps, in
     int[] prompt0 = tok.Encode(prompt);
     (GenerationResult first, int failures) = RunPaths(model, prompt0, steps, StopTokens.Llama2C);
     Console.WriteLine($"text: {tok.Decode(prompt0[^1], first.Tokens.Where(t => t != Tokenizer.Bos))}");
-    if (compare > 0) CompareFloat(ck, model, tok, prompt, compare);
+    if (compare > 0) CompareFloat(_ => new FloatReference(ck), model, prompt, prompt0, StopTokens.Llama2C, compare);
     return failures == 0 ? 0 : 1;
 }
 

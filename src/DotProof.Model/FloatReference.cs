@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace DotProof.Model;
 
 /// <summary>
@@ -9,32 +11,95 @@ namespace DotProof.Model;
 /// </remarks>
 public sealed class FloatReference
 {
+    private sealed record Layer(float[] RmsAtt, float[] Wq, float[] Wk, float[] Wv, float[] Wo, float[] RmsFfn, float[] W1, float[] W2, float[] W3);
+
     private readonly ModelConfig _c;
-    private readonly double[] _emb, _rmsAtt, _wq, _wk, _wv, _wo, _rmsFfn, _w1, _w2, _w3, _rmsFinal, _cls;
+    private readonly float[] _emb, _rmsFinal, _cls;
+    private readonly Layer[] _layers;
     private readonly double[] _keyCache, _valueCache;
     private readonly double _epsilon, _ropeBase;
     private readonly bool _interleaved;
+    private readonly int _maxPositions, _maxThreads;
 
     /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
     public FloatReference(Llama2Checkpoint ck, ModelSettings? settings = null)
+        : this(ck.Config with { Settings = settings ?? ModelSettings.Llama2C }, Values(ck.TokenEmbedding), [.. Enumerable.Range(0, ck.Config.Layers).Select(l => FromCheckpoint(ck, l))],
+            Values(ck.RmsFinal), ck.Config.SharedClassifier ? null : Values(ck.Classifier), 0, 1)
     {
-        _c = ck.Config;
-        ModelSettings s = settings ?? ModelSettings.Llama2C;
-        if (s.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(settings));
+    }
+
+    private FloatReference(ModelConfig config, float[] embedding, Layer[] layers, float[] rmsFinal, float[]? classifier, int maxPositions, int maxThreads)
+    {
+        ModelSettings s = config.Settings;
+        if (s.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(config));
+        ArgumentOutOfRangeException.ThrowIfNegative(maxPositions);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxPositions, config.SeqLen);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxThreads, 1);
+        (_c, _emb, _layers, _rmsFinal, _cls) = (config, embedding, layers, rmsFinal, classifier ?? embedding);
         (_epsilon, _ropeBase, _interleaved) = (s.NormEpsilonQ32 / 4294967296.0, s.RopeBase, s.RopeLayout == Kernels.RopeLayout.Interleaved);
-        static double[] D(uint[] bits) => Array.ConvertAll(bits, b => (double)BitConverter.UInt32BitsToSingle(b));
-        (_emb, _rmsAtt, _wq, _wk, _wv, _wo) = (D(ck.TokenEmbedding), D(ck.RmsAtt), D(ck.Wq), D(ck.Wk), D(ck.Wv), D(ck.Wo));
-        (_rmsFfn, _w1, _w2, _w3, _rmsFinal, _cls) = (D(ck.RmsFfn), D(ck.W1), D(ck.W2), D(ck.W3), D(ck.RmsFinal), D(ck.Classifier));
-        _keyCache = new double[(long)_c.Layers * _c.SeqLen * _c.KvDim];
+        (_maxPositions, _maxThreads) = (maxPositions == 0 ? config.SeqLen : maxPositions, maxThreads);
+        _keyCache = new double[(long)_c.Layers * _maxPositions * _c.KvDim];
         _valueCache = new double[_keyCache.Length];
+    }
+
+    /// <summary>A Hugging Face Llama's float weights, all in memory as float32.</summary>
+    /// <param name="maxPositions">Positions the key/value cache holds, 1 to the context length; 0 means the context length.</param>
+    public static FloatReference FromSafetensors(SafetensorsFile file, ModelConfig config, int maxPositions = 0, int maxThreads = 1)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(config);
+        if (HuggingFaceLlama.Problem(file, config) is string problem) throw new InvalidDataException($"The file doesn't match the config: {problem}.");
+        using IEnumerator<(string Name, long[] Shape)> names = HuggingFaceLlama.Tensors(config).GetEnumerator();
+        float[] Next()
+        {
+            if (!names.MoveNext()) throw new InvalidOperationException("Ran out of tensors.");
+            SafetensorsTensor t = file.Tensors[names.Current.Name];
+            var bits = new uint[t.Shape.Aggregate(1L, (a, b) => a * b)];
+            file.ReadFloatBits(t, 0, bits);
+            return Values(bits);
+        }
+        float[] embedding = Next();
+        var layers = new Layer[config.Layers];
+        for (int l = 0; l < layers.Length; l++) layers[l] = new Layer(Next(), Next(), Next(), Next(), Next(), Next(), Next(), Next(), Next());
+        return new FloatReference(config, embedding, layers, Next(), config.SharedClassifier ? null : Next(), maxPositions, maxThreads);
+    }
+
+    /// <summary>
+    /// The integer model's int8 weights, scaled back to float and run in floating point. Against the float model this
+    /// shows what rounding the weights costs, and against the integer model what rounding the activations costs.
+    /// </summary>
+    public static FloatReference FromQuantized(QuantizedModel model, int maxPositions = 0, int maxThreads = 1)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        static float[] M(QuantMatrix m)
+        {
+            var v = new float[m.Values.Length];
+            for (int i = 0; i < v.Length; i++) v[i] = (float)Math.ScaleB((double)m.Values[i] * m.Scales[i / m.Cols], -ExactQuant.ScaleBits);
+            return v;
+        }
+        static float[] G(int[] gains) => Array.ConvertAll(gains, g => g / 65536f);
+        return new FloatReference(model.Config, M(model.Embedding), [.. model.Layers.Select(l => new Layer(G(l.AttNorm), M(l.Wq), M(l.Wk), M(l.Wv), M(l.Wo), G(l.FfnNorm), M(l.W1), M(l.W2), M(l.W3)))],
+            G(model.FinalNorm), model.Config.SharedClassifier ? null : M(model.Classifier), maxPositions, maxThreads);
+    }
+
+    private static float[] Values(ReadOnlySpan<uint> bits) => System.Runtime.InteropServices.MemoryMarshal.Cast<uint, float>(bits).ToArray();
+
+    private static Layer FromCheckpoint(Llama2Checkpoint ck, int l)
+    {
+        ModelConfig c = ck.Config;
+        float[] Slice(uint[] all, int size) => Values(all.AsSpan(l * size, size));
+        int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
+        return new Layer(Slice(ck.RmsAtt, dim), Slice(ck.Wq, dim * dim), Slice(ck.Wk, kv * dim), Slice(ck.Wv, kv * dim), Slice(ck.Wo, dim * dim),
+            Slice(ck.RmsFfn, dim), Slice(ck.W1, hid * dim), Slice(ck.W2, dim * hid), Slice(ck.W3, hid * dim));
     }
 
     /// <summary>Runs one token at <paramref name="pos"/> (every earlier position must already have run) and returns its logits.</summary>
     public double[] Forward(int token, int pos)
     {
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(pos, _maxPositions);
         int dim = _c.Dim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize, kvMul = _c.Heads / _c.KvHeads;
         var x = new double[dim];
-        Array.Copy(_emb, token * dim, x, 0, dim);
+        for (int i = 0; i < dim; i++) x[i] = _emb[token * dim + i];
         var xb = new double[dim];
         var q = new double[dim];
         var k = new double[kvDim];
@@ -44,10 +109,11 @@ public sealed class FloatReference
         var hb2 = new double[hid];
         for (int l = 0; l < _c.Layers; l++)
         {
-            RmsNorm(xb, x, _rmsAtt, l * dim);
-            MatMul(q, xb, _wq, l * dim * dim, dim, dim);
-            MatMul(k, xb, _wk, l * kvDim * dim, dim, kvDim);
-            MatMul(v, xb, _wv, l * kvDim * dim, dim, kvDim);
+            Layer w = _layers[l];
+            RmsNorm(xb, x, w.RmsAtt);
+            MatMul(q, xb, w.Wq, dim, dim);
+            MatMul(k, xb, w.Wk, dim, kvDim);
+            MatMul(v, xb, w.Wv, dim, kvDim);
             for (int i = 0; i < dim; i += 2)
             {
                 int headDim = i % hs;
@@ -58,7 +124,7 @@ public sealed class FloatReference
                 Rotate(q, a, b, fcr, fci);
                 if (i < kvDim) Rotate(k, a, b, fcr, fci);
             }
-            long lo = (long)l * _c.SeqLen * kvDim;
+            long lo = (long)l * _maxPositions * kvDim;
             Array.Copy(k, 0, _keyCache, lo + (long)pos * kvDim, kvDim);
             Array.Copy(v, 0, _valueCache, lo + (long)pos * kvDim, kvDim);
 
@@ -83,19 +149,19 @@ public sealed class FloatReference
                 }
             }
             var xb2 = new double[dim];
-            MatMul(xb2, xb, _wo, l * dim * dim, dim, dim);
+            MatMul(xb2, xb, w.Wo, dim, dim);
             for (int i = 0; i < dim; i++) x[i] += xb2[i];
 
-            RmsNorm(xb, x, _rmsFfn, l * dim);
-            MatMul(hb, xb, _w1, l * dim * hid, dim, hid);
-            MatMul(hb2, xb, _w3, l * dim * hid, dim, hid);
+            RmsNorm(xb, x, w.RmsFfn);
+            MatMul(hb, xb, w.W1, dim, hid);
+            MatMul(hb2, xb, w.W3, dim, hid);
             for (int i = 0; i < hid; i++) hb[i] = hb[i] / (1 + Math.Exp(-hb[i])) * hb2[i];
-            MatMul(xb2, hb, _w2, l * dim * hid, hid, dim);
+            MatMul(xb2, hb, w.W2, hid, dim);
             for (int i = 0; i < dim; i++) x[i] += xb2[i];
         }
-        RmsNorm(x, x, _rmsFinal, 0);
+        RmsNorm(x, x, _rmsFinal);
         var logits = new double[_c.VocabSize];
-        MatMul(logits, x, _cls, 0, dim, _c.VocabSize);
+        MatMul(logits, x, _cls, dim, _c.VocabSize);
         return logits;
     }
 
@@ -106,23 +172,38 @@ public sealed class FloatReference
         x[b] = v0 * s + v1 * c;
     }
 
-    private void RmsNorm(double[] o, double[] x, double[] w, int offset)
+    private void RmsNorm(double[] o, double[] x, float[] w)
     {
         double ss = 0;
         foreach (double v in x) ss += v * v;
         double scale = 1.0 / Math.Sqrt(ss / x.Length + _epsilon);
-        for (int i = 0; i < x.Length; i++) o[i] = w[offset + i] * (scale * x[i]);
+        for (int i = 0; i < x.Length; i++) o[i] = w[i] * (scale * x[i]);
     }
 
-    // out[i] = Σ_j W[i, j] · x[j], W is d × n stored at offset.
-    private static void MatMul(double[] o, double[] x, double[] w, int offset, int n, int d)
+    // out[i] = Σ_j W[i, j] · x[j], W is d × n. Each row is summed whole by one thread.
+    private void MatMul(double[] o, double[] x, float[] w, int n, int d)
     {
-        for (int i = 0; i < d; i++)
+        if (_maxThreads > 1 && (long)n * d >= 1 << 16) Parallel.For(0, d, new ParallelOptions { MaxDegreeOfParallelism = _maxThreads }, i => o[i] = Dot(w.AsSpan(i * n, n), x));
+        else for (int i = 0; i < d; i++) o[i] = Dot(w.AsSpan(i * n, n), x);
+    }
+
+    private static double Dot(ReadOnlySpan<float> w, ReadOnlySpan<double> x)
+    {
+        double s = 0;
+        int j = 0;
+        if (Vector.IsHardwareAccelerated)
         {
-            double s = 0;
-            int row = offset + i * n;
-            for (int j = 0; j < n; j++) s += w[row + j] * x[j];
-            o[i] = s;
+            int f = Vector<float>.Count, h = Vector<double>.Count;
+            Vector<double> s0 = default, s1 = default;
+            for (; j <= w.Length - f; j += f)
+            {
+                Vector.Widen(new Vector<float>(w[j..]), out Vector<double> lo, out Vector<double> hi);
+                s0 += lo * new Vector<double>(x[j..]);
+                s1 += hi * new Vector<double>(x[(j + h)..]);
+            }
+            s = Vector.Sum(s0 + s1);
         }
+        for (; j < w.Length; j++) s += w[j] * x[j];
+        return s;
     }
 }
