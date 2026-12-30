@@ -359,8 +359,8 @@ jobs:
           rejects "--at needs --replay steps" "${v3[@]}" --replay none --at 0
 
   # SmolLM2-135M, a general-purpose model, end to end: every path must give the pinned receipt, the sealed receipt must
-  # verify, and the log reports the accuracy the integer model loses against the float one. The model is 270 MB, so it
-  # runs only here; it is cached, and checked by SHA-256 whether it came from the cache or from Hugging Face.
+  # verify, and the x64 log reports the accuracy the integer model loses against the float one (the integer numbers are
+  # the same on every machine). The model is 270 MB, so it runs only here; it is cached, and checked by SHA-256 whether it came from the cache or from Hugging Face.
   smollm2:
     name: SmolLM2-135M on ${{ matrix.os }}
     strategy:
@@ -369,6 +369,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             require: Scalar,Avx2
+            accuracy: --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt
           - os: ubuntu-24.04-arm
             require: Scalar,AdvSimd,ArmDot
     runs-on: ${{ matrix.os }}
@@ -387,7 +388,7 @@ jobs:
         run: >-
           dotnet run -c Release --project tools/DotProof.SmolLM2 -- --require ${{ matrix.require }}
           --check tests/DotProof.Kernels.Tests/smollm2-golden.json --receipt-out receipt-smollm2
-          --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt
+          ${{ matrix.accuracy }}
       - name: Verify the receipt with the Gate 3 runner
         run: >-
           dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust receipt-smollm2/public-key.json

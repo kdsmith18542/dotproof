@@ -12,18 +12,18 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | --- | --- | --- |
 | 0 | int8 matmul bit-identical across ISAs | Done |
 | 1 | Fixed-point RMSNorm, softmax, SiLU, RoPE | Done |
-| 2 | One small model end to end, identical tokens on x64 and Arm64 | Done, for stories260K |
+| 2 | One small model end to end, identical tokens on x64 and Arm64 | Done, for stories260K and SmolLM2-135M |
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [SmolLM2's tokenizer](#hugging-face-tokenizer), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [SmolLM2's tokenizer](#hugging-face-tokenizer), [SmolLM2-135M end to end](#smollm2-135m), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
 
 Not built yet:
 
 - the F# contract compiler
 - Hugging Face tokenizers other than SmolLM2's kind
-- a trained Hugging Face model in the tests and CI; stories260K is still the only trained model they run
-- recording receipts for a Hugging Face model from the runners; the library can
+- tiles and manifests for a Hugging Face model from the Gate 4 runner; the Gate 3 runner records and verifies its receipts
+- activations finer than int8, which cost SmolLM2-135M [some accuracy](#smollm2-135m)
 - checkpoints split over several safetensors files, and formats other than safetensors and llama2.c's legacy float32 one
 - a network tile store and prefetching
 - timestamps in receipts, and any way to fetch, date or expire a revocation list
@@ -245,6 +245,13 @@ dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensor
 dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json --tokenizer tokenizer.json --prompt "Gravity is" --steps 64
 ```
 
+Add `--compare-float N` to compare N greedy steps with the float model. The Gate 3 runner's `record` and `verify` take the same three files, and `record` stops at the model's own stop tokens unless told otherwise:
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- record --key keys/signing-key.json --model model.safetensors --config config.json --tokenizer tokenizer.json --prompt "Gravity is" --steps 64 --out gravity.receipt.json
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model model.safetensors --config config.json --tokenizer tokenizer.json gravity.receipt.json
+```
+
 The tests and the Gate 2 runner load the synthetic model with its own settings from safetensors files and check it against the pinned hashes, on every machine CI has.
 
 ## Hugging Face tokenizer
@@ -264,7 +271,32 @@ string text = tokenizer.Decode(prompt);          // special tokens are left out 
 
 Receipts record token ids, not text, so the tokenizer decides what a prompt means but can't make a true receipt fail.
 
-The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from Hugging Face's library (`byte-level-cases.py` makes them), for a small tokenizer in SmolLM2's format. SmolLM2's own `tokenizer.json` is not in the tests yet.
+The test cases in `tests/DotProof.Kernels.Tests/byte-level-cases.json` come from Hugging Face's library (`byte-level-cases.py` makes them), for a small tokenizer in SmolLM2's format. SmolLM2's own `tokenizer.json` is used by the [SmolLM2-135M](#smollm2-135m) runner.
+
+## SmolLM2-135M
+
+The first general-purpose model DotProof runs: [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) (Apache 2.0), a 135M-parameter Llama (dim 576, 30 layers, 9 heads with 3 KV heads, 49,152-token vocabulary). `tools/DotProof.SmolLM2` downloads its three files (270 MB) from one pinned revision and checks each by SHA-256.
+
+`tests/DotProof.Kernels.Tests/smollm2-golden.json` pins one greedy run, 64 tokens after "Gravity is": the integer model's hash, the tokens and the head of the receipt, which covers every step's logits. CI runs it on x64 and Arm64 Linux, on every path each has. All give the same receipt, which is then sealed with a throwaway key, verified by full replay and kept as a build artifact. The other jobs, WebAssembly included, stay on stories260K.
+
+```sh
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --check tests/DotProof.Kernels.Tests/smollm2-golden.json
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt --weights-only
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --golden   # regenerate the golden file
+```
+
+**Accuracy.** The second command feeds the same text to the integer model and to the original float weights in double precision, and asks each for the next token after every token. The text is six short pieces written for this test: two essays, a story, instructions, Python code and arithmetic, 1,779 predictions in all.
+
+| | Float weights | Only the weights rounded to int8 | DotProof (weights and activations) |
+| --- | --- | --- | --- |
+| Same top token as the float model | | 96.7% | 88.8% |
+| Loss per token, nats | 2.2950 | 2.3011 | 2.3695 |
+| Perplexity | 9.92 | 9.99 | 10.69 |
+| Next token right | 867 | not counted | 863 |
+
+So the text it writes is about as good, but it isn't the float model token for token: about one top choice in nine differs, and perplexity rises 7.7%. Nearly all of that comes from rounding each activation row to int8 against its largest value, not from the weights.
+
+Speed on GitHub's four-CPU runners, one thread, short prompt: about 70 tokens a second on x64 with AVX-512 VNNI and 49 on Arm64.
 
 ## Encrypted signing keys
 

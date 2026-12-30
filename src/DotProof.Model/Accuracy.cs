@@ -20,12 +20,12 @@ public sealed record Accuracy(int Predictions, int SameTop, int FloatRight, int 
     public static Accuracy operator +(Accuracy a, Accuracy b) => new(a.Predictions + b.Predictions, a.SameTop + b.SameTop, a.FloatRight + b.FloatRight,
         a.IntegerRight + b.IntegerRight, a.FloatLoss + b.FloatLoss, a.IntegerLoss + b.IntegerLoss, a.WeightsOnlySameTop + b.WeightsOnlySameTop, a.WeightsOnlyLoss + b.WeightsOnlyLoss);
 
-    /// <summary>Runs one text through the float model, the integer model and the integer model's weights in floating point.</summary>
-    public static Accuracy Measure(QuantizedModel model, FloatReference reference, FloatReference weightsOnly, IReadOnlyList<int> tokens, IsaPath path = IsaPath.Scalar, int maxThreads = 1)
+    /// <summary>Runs one text through the float model and the integer model.</summary>
+    /// <param name="weightsOnly">The integer model's weights in floating point, or null to leave its two numbers 0.</param>
+    public static Accuracy Measure(QuantizedModel model, FloatReference reference, FloatReference? weightsOnly, IReadOnlyList<int> tokens, IsaPath path = IsaPath.Scalar, int maxThreads = 1)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(reference);
-        ArgumentNullException.ThrowIfNull(weightsOnly);
         ArgumentNullException.ThrowIfNull(tokens);
         if (tokens.Count < 2) throw new ArgumentException("The text needs at least two tokens.", nameof(tokens));
         var transformer = new Transformer(model, path, maxThreads, tokens.Count - 1);
@@ -34,11 +34,12 @@ public sealed record Accuracy(int Predictions, int SameTop, int FloatRight, int 
         for (int pos = 0; pos + 1 < tokens.Count; pos++)
         {
             int next = tokens[pos + 1];
-            double[] f = reference.Forward(tokens[pos], pos), w = weightsOnly.Forward(tokens[pos], pos);
+            double[] f = reference.Forward(tokens[pos], pos);
+            double[]? w = weightsOnly?.Forward(tokens[pos], pos);
             transformer.Forward([tokens[pos]], pos, raw);
             double[] q = Array.ConvertAll(raw, v => v / (double)FixedPoint.One);
             int fTop = Top(f), qTop = Sampler.ArgMax(raw);
-            total += new Accuracy(1, qTop == fTop ? 1 : 0, fTop == next ? 1 : 0, qTop == next ? 1 : 0, Loss(f, next), Loss(q, next), Top(w) == fTop ? 1 : 0, Loss(w, next));
+            total += new Accuracy(1, qTop == fTop ? 1 : 0, fTop == next ? 1 : 0, qTop == next ? 1 : 0, Loss(f, next), Loss(q, next), w is not null && Top(w) == fTop ? 1 : 0, w is null ? 0 : Loss(w, next));
         }
         return total;
     }

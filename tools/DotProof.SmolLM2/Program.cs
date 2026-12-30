@@ -20,10 +20,12 @@ using DotProof.Tools;
 //   --require A,B      fail if any of these paths is not supported here
 //   --receipt-out DIR  write the sealed receipt and this run's public key to DIR
 //   --accuracy FILE    compare with the float model on the texts in FILE, which are separated by lines holding only ===
+//   --weights-only     with --accuracy: also run the rounded weights in floating point, to show how much of the loss is
+//                      theirs and how much comes from rounding the activations
 CommandLine options;
 try
 {
-    options = CommandLine.Parse("", args, new CommandSpec(["--model-dir", "--check", "--require", "--receipt-out", "--accuracy"], ["--fetch", "--fetch-only", "--golden"]));
+    options = CommandLine.Parse("", args, new CommandSpec(["--model-dir", "--check", "--require", "--receipt-out", "--accuracy"], ["--fetch", "--fetch-only", "--golden", "--weights-only"]));
 }
 catch (ArgumentException e)
 {
@@ -114,22 +116,23 @@ if (options.Value("--accuracy") is string textFile)
     clock.Restart();
     // The caches are overwritten from position 0 for each text.
     var original = FloatReference.FromSafetensors(loaded.Weights, loaded.Model.Config, longest, threads);
-    var weightsOnly = FloatReference.FromQuantized(loaded.Model, longest, threads);
+    FloatReference? weightsOnly = options.Has("--weights-only") ? FloatReference.FromQuantized(loaded.Model, longest, threads) : null;
     Console.WriteLine($"\n== accuracy against the float model, {texts.Length} texts (a report, not a check)");
-    Console.WriteLine("  text   predictions   same top token   loss float -> integer (weights only)   next token right, float -> integer");
     var total = new Accuracy(0, 0, 0, 0, 0, 0, 0, 0);
-    static string Row(string name, Accuracy a) => $"  {name,-6} {a.Predictions,11}   {100.0 * a.SameTop / a.Predictions,13:F1}%   " +
-        $"{a.FloatLoss / a.Predictions:F4} -> {a.IntegerLoss / a.Predictions:F4} ({a.WeightsOnlyLoss / a.Predictions:F4})             {a.FloatRight} -> {a.IntegerRight}";
+    void Report(string name, Accuracy a)
+    {
+        double n = a.Predictions;
+        Console.WriteLine($"  {name}: {n} predictions, same top token {100 * a.SameTop / n:F1}%, loss {a.FloatLoss / n:F4} float -> {a.IntegerLoss / n:F4} integer, next token right {a.FloatRight} -> {a.IntegerRight}");
+        if (weightsOnly is not null) Console.WriteLine($"    only the weights rounded: same top token {100 * a.WeightsOnlySameTop / n:F1}%, loss {a.WeightsOnlyLoss / n:F4}");
+    }
     for (int i = 0; i < texts.Length; i++)
     {
         Accuracy a = Accuracy.Measure(loaded.Model, original, weightsOnly, texts[i], supported[^1], threads);
         total += a;
-        Console.WriteLine(Row($"{i + 1}", a));
+        Report($"text {i + 1}", a);
     }
-    Console.WriteLine(Row("all", total));
-    double n = total.Predictions;
-    Console.WriteLine($"  perplexity {Math.Exp(total.FloatLoss / n):F2} float, {Math.Exp(total.IntegerLoss / n):F2} integer, {Math.Exp(total.WeightsOnlyLoss / n):F2} with only the weights rounded " +
-        $"(same top token {100 * total.WeightsOnlySameTop / n:F1}%); took {clock.Elapsed.TotalSeconds:F0} s");
+    Report("all", total);
+    Console.WriteLine($"  perplexity {Math.Exp(total.FloatLoss / total.Predictions):F2} float -> {Math.Exp(total.IntegerLoss / total.Predictions):F2} integer; took {clock.Elapsed.TotalSeconds:F0} s");
 }
 
 Console.WriteLine(failures == 0 ? "\nPASS" : $"\nFAIL: {failures} problem(s).");
