@@ -403,6 +403,37 @@ jobs:
           path: receipt-smollm2
           if-no-files-found: error
 
+  # TEMPORARY: before/after speed on the real model. Removed before review.
+  speed:
+    name: speed on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models/smollm2-135m
+          key: smollm2-135m-${{ hashFiles('src/DotProof.Model/SmolLM2.cs') }}
+      - run: dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --fetch-only
+      - run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Thread"
+          git worktree add ../base b541986f467eace242dfc463daeabffd7d841649
+          cp -r tmpspeed ../base/
+          dotnet build -c Release tmpspeed -o out-new
+          dotnet build -c Release ../base/tmpspeed -o out-old
+          for r in 1 2; do
+            dotnet out-old/tmpspeed.dll before tests/DotProof.Kernels.Tests/smollm2-accuracy.txt
+            dotnet out-new/tmpspeed.dll after tests/DotProof.Kernels.Tests/smollm2-accuracy.txt
+          done
+
   coverage:
     name: every path ran
     needs: [cross-isa, wasm]
