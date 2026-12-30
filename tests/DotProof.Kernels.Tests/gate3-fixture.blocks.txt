@@ -1,0 +1,2 @@
+# Made by timestamp-fixture.py at the lowest difficulty. Not a real Bitcoin block.
+1000 04000000d94b569f62571bdcac214e45578f8d992606c620aec4854af84b8f3e40fb2fb2af74062433b70421f7bb11741cd4a070f68fb799446cf75165e125c009927df3009b356bffff7f2002000000

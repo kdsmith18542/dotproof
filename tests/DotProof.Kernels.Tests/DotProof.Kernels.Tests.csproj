@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\tools\Shared\CommandLine.cs" Link="CommandLine.cs" />
+    <Compile Include="..\..\tools\DotProof.Gate3\Calendars.cs" Link="Calendars.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,6 +31,8 @@
     <None Include="gate3-golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate3-fixture.receipt.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate3-fixture.public-key.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="gate3-fixture.receipt.json.ots" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="gate3-fixture.blocks.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate4-golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="byte-level-tokenizer.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="byte-level-cases.json" CopyToOutputDirectory="PreserveNewest" />

@@ -16,7 +16,7 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [16-bit activations](#16-bit-activations), [SmolLM2's tokenizer](#hugging-face-tokenizer), [SmolLM2-135M end to end](#smollm2-135m), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, [Hugging Face Llama weights](#hugging-face-models) from safetensors files, [16-bit activations](#16-bit-activations), [SmolLM2's tokenizer](#hugging-face-tokenizer), [SmolLM2-135M end to end](#smollm2-135m), a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation), [receipt links](#receipt-links) and [timestamps](#timestamps).
 
 Not built yet:
 
@@ -25,7 +25,7 @@ Not built yet:
 - tiles and manifests for a Hugging Face model from the Gate 4 runner; the Gate 3 runner records and verifies its receipts
 - checkpoints split over several safetensors files, and formats other than safetensors and llama2.c's legacy float32 one
 - a network tile store and prefetching
-- timestamps in receipts, and any way to fetch, date or expire a revocation list
+- any way to fetch or expire a revocation list, or to use its date
 - a tagged release or published packages
 
 ## Gate 0
@@ -178,7 +178,7 @@ Signatures alone show who vouched for a run; only replay shows the run is true. 
 
 The tests falsify every step of five runs in three ways (the token, the logits hash, and the token with all later steps recomputed from it) and compare each verdict and message with those of a verifier that generates the run again.
 
-**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain by themselves, though sealed link statements can chain them (see Receipt links). Budget plans and manifests are Gate 4.
+**What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. A receipt holds no time itself, but a proof next to it can show by when it existed (see [Timestamps](#timestamps)). Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain by themselves, though sealed link statements can chain them (see Receipt links). Budget plans and manifests are Gate 4.
 
 The Gate 3 runner records receipts for three synthetic models (one with its own settings and stop tokens, and that one again with 16-bit activations) and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 44 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
@@ -382,7 +382,7 @@ dotnet run -c Release --project tools/DotProof.Gate3 -- revoke --key keys/signin
 dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --rotations rotation.json --revocations revocation.json --model-dir models story.receipt.json
 ```
 
-A revocation list is a snapshot a verifier must be given; DotProof does not fetch, date or expire one, so a revoked key's receipts still verify for any verifier that never sees (or ignores) the list. That is the same honesty boundary as timestamps: the mechanism proves who said what, not that everyone heard it.
+A revocation list is a snapshot a verifier must be given; DotProof does not fetch, date or expire one, so a revoked key's receipts still verify for any verifier that never sees (or ignores) the list. The mechanism proves who said what, not that everyone heard it. A list is a file, so `stamp` can already timestamp one (see [Timestamps](#timestamps)), but no verifier uses that time yet.
 
 ## Receipt links
 
@@ -393,7 +393,36 @@ dotnet run -c Release --project tools/DotProof.Gate3 -- link --key keys/signing-
 dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --links link.json --model-dir models first.receipt.json second.receipt.json
 ```
 
-A link proves the linking signer asserted this ordering — no one without that key can forge a link or quietly re-order a chained sequence. It does not prove when the receipts were issued (that is the timestamp boundary above), and the signer could seal a competing link elsewhere; chaining makes a sequence tamper-evident, not the signer's only sequence. The tests check three-receipt chains, rotated linkers, wrong order, missing and self links, untrusted linkers, swapped heads, broken and cross-domain seals.
+A link proves the linking signer asserted this ordering — no one without that key can forge a link or quietly re-order a chained sequence. It does not prove when the receipts were issued ([timestamps](#timestamps) do that), and the signer could seal a competing link elsewhere; chaining makes a sequence tamper-evident, not the signer's only sequence. The tests check three-receipt chains, rotated linkers, wrong order, missing and self links, untrusted linkers, swapped heads, broken and cross-domain seals.
+
+## Timestamps
+
+A signer can write any time it likes, so a time inside a receipt would prove only what the signer claimed. Instead, a receipt file can have an [OpenTimestamps](https://opentimestamps.org/) proof next to it: steps that lead from the file's SHA-256 to the header of a Bitcoin block. The file must have existed before that block was mined. Nothing in a receipt changes, so every existing receipt can be timestamped, and still verifies without.
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- stamp story.receipt.json            # writes story.receipt.json.ots
+dotnet run -c Release --project tools/DotProof.Gate3 -- upgrade story.receipt.json.ots      # some hours later: finishes it and names the block
+dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model-dir models \
+  --timestamps story.receipt.json.ots --blocks blocks.txt story.receipt.json
+```
+
+`blocks.txt` holds the headers of the blocks the proofs name, one per line: the height, then the header in hex. With a Bitcoin Core node, `echo "$H $(bitcoin-cli getblockheader $(bitcoin-cli getblockhash $H) false)" >> blocks.txt` adds block `$H`. The list is a trust input, like the public key: take it from your own node, or compare two sources that don't depend on each other. Prefer blocks with at least six more on top.
+
+| Question | Answer |
+| --- | --- |
+| What does it prove? | This exact file, with its signatures, existed by the block's time. Miners set that time, so read it as good to about two hours. |
+| What doesn't it prove? | The earliest time: an old receipt can be stamped today. To show that a run is new, have the verifier choose something unpredictable for its prompt. It also says nothing about who made the file; the seal does that. |
+| What if a signing key is stolen? | A thief can sign new receipts, but can't get them into a block that is already mined. |
+| Who must be trusted? | Whoever supplied the block headers. The calendar servers that collect hashes aren't trusted: they can lose a proof that isn't finished or delay it, but not make a false one. |
+| Does it survive quantum computers? | A proof holds no signatures, only SHA-256 steps and the block's proof of work. A quantum computer would still need about 2^128 steps to fit another file to an existing block. |
+
+That last row is why DotProof uses this and not an RFC 3161 time-stamp authority. An authority answers at once and to the second, but its answer is one organization's signature. The public ones we looked at sign with classical keys (DigiCert's responders use RSA-4096), so whoever breaks such a key, with a quantum computer or by theft, can backdate anything. The cost is waiting a few hours for a block.
+
+**Details.** The files are the standard `.ots` format, so other OpenTimestamps clients can make, finish and check them too, and `stamp` works on any file. DotProof reads them strictly: SHA-256 is the only hash it accepts, though the format also allows SHA-1 and RIPEMD-160. A timestamp is over the file's exact bytes, so keep the receipt as it is; saving it again with other spacing or line endings breaks the match. With `--timestamps`, every receipt must have a finished proof and every proof must belong to one of the receipts. A header must also carry a real block's proof of work: a difficulty of at least 10 trillion, where Bitcoin's was about 127 trillion in December 2026. Inventing one would cost real mining, even for someone who fooled you about the source. `--min-difficulty` changes that, for test chains.
+
+`stamp` and `upgrade` are the only commands that send anything over the network because of a receipt. `stamp` posts a hash of the file's hash and a random number to four public calendars (free, without an account, run by three parties); `upgrade` asks only calendars on those parties' domains, or ones named with `--calendars`, because an `.ots` file from someone else could name any address. `verify` stays offline. Only the Gate 3 runner has these commands, and they don't run on WebAssembly, where `verify --timestamps` does.
+
+The tests check a proof made by OpenTimestamps' own Python library for a receipt that was already in this repository, follow real steps to the real header of Bitcoin's block 1, change every byte of the proof, and run `stamp` and `upgrade` against a stand-in calendar. They don't contact the public calendars.
 
 ## Building
 
