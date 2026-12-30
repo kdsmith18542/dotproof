@@ -225,7 +225,7 @@ public class TimestampTests
         }
         bool inBlock = false;
         byte[]? promised = null;
-        var serving = Task.Run(() =>
+        var serving = new Thread(() =>
         {
             while (true)
             {
@@ -253,7 +253,8 @@ public class TimestampTests
                 c.Response.OutputStream.Write(answer);
                 c.Response.Close();
             }
-        });
+        }) { IsBackground = true };
+        serving.Start();
 
         var log = new List<string>();
         byte[] hash = System.Security.Cryptography.SHA256.HashData(Receipt);
@@ -272,7 +273,7 @@ public class TimestampTests
 
             Assert.True(calendars.Upgrade(proof, log.Add), string.Join("\n", log));
             OtsProof read = OtsProof.Parse(proof.ToArray());
-            var (node, _) = Assert.Single(read.Root.Attestations().Where(a => a.Attestation.BitcoinHeight == 1234));
+            var (node, _) = Assert.Single(read.Root.Attestations(), a => a.Attestation.BitcoinHeight == 1234);
             byte[] header = Convert.FromHexString(Block1);
             node.Message.CopyTo(header, 36);
             BitConverter.TryWriteBytes(header.AsSpan(72), 0x207fffffu);
@@ -281,7 +282,7 @@ public class TimestampTests
         }
         using (var broken = new Calendars([url + "/broken"])) Assert.Throws<IOException>(() => broken.Stamp(hash, log.Add));
         server.Stop();
-        serving.Wait();
+        serving.Join();
 
         static byte[] Tail(OtsNode node)
         {
