@@ -389,6 +389,14 @@ jobs:
           dotnet run -c Release --project tools/DotProof.SmolLM2 -- --require ${{ matrix.require }}
           --check tests/DotProof.Kernels.Tests/smollm2-golden.json --receipt-out receipt-smollm2
           ${{ matrix.accuracy }}
+      - name: TEMPORARY compare with Hugging Face's libraries
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install torch --index-url https://download.pytorch.org/whl/cpu && /tmp/v/bin/pip -q install transformers tokenizers
+          /tmp/v/bin/python tools/temp_check.py make
+          DUMP_IDS=texts.json dotnet run -c Release --project tools/DotProof.SmolLM2
+          /tmp/v/bin/python tools/temp_check.py ids
+          /tmp/v/bin/python tools/temp_check.py loss
       - name: Verify the receipt with the Gate 3 runner
         run: >-
           dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust receipt-smollm2/public-key.json
