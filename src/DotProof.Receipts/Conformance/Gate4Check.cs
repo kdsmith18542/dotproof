@@ -14,6 +14,9 @@ public sealed record Gate4Result(string Name, bool Passed, string Detail);
 /// </summary>
 public sealed record Gate4Subject(string Label, QuantizedModel Model, byte[] ModelSha256, byte[] TokenizerSha256, int TileBytes, int[] Prompt, int Steps)
 {
+    /// <summary>The model's stop tokens, which its manifest lists.</summary>
+    public IReadOnlyList<int> StopTokens { get; init; } = Model.Config.Settings == ModelSettings.Llama2C ? DotProof.Model.StopTokens.Llama2C : [];
+
     public RunShape Run => new(Prompt.Length, Steps);
 }
 
@@ -40,11 +43,21 @@ public static class Gate4Check
     public static Gate4Subject Synthetic { get; } = new("synthetic", SyntheticCheck.Model, Gate3Check.Synthetic.ModelSha256,
         Gate3Check.Synthetic.TokenizerSha256, SyntheticTileBytes, SyntheticCheck.Prompt, SyntheticCheck.Steps);
 
+    /// <summary>The manifest hash of the second synthetic model (<see cref="SyntheticSettingsCheck"/>), in manifest format 2.</summary>
+    public const string SettingsManifestSha256 = "f182c26bedc1a52d4643d1f2c040d4449a4aff304711296517bec1a1559abb5d";
+
+    /// <summary>Tiles listed in that manifest.</summary>
+    public const int SettingsTiles = 247;
+
+    /// <summary>The second synthetic model, whose settings aren't llama2.c's.</summary>
+    public static Gate4Subject SyntheticSettings { get; } = new("synthetic settings", SyntheticSettingsCheck.Model, Gate3Check.SyntheticSettings.ModelSha256,
+        Gate3Check.SyntheticSettings.TokenizerSha256, SyntheticTileBytes, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps) { StopTokens = SyntheticSettingsCheck.StopTokens };
+
     /// <summary>Splits the subject's model into tiles in a new in-memory store and returns its manifest.</summary>
     public static (ModelManifest Manifest, MemoryTileStore Store) Build(Gate4Subject s)
     {
         var store = new MemoryTileStore();
-        return (ModelManifest.Build(s.Model, s.ModelSha256, s.TokenizerSha256, ReceiptFormat.Arithmetic, store, s.TileBytes), store);
+        return (ModelManifest.Build(s.Model, s.ModelSha256, s.TokenizerSha256, store, s.TileBytes, s.StopTokens), store);
     }
 
     /// <summary>
@@ -77,7 +90,7 @@ public static class Gate4Check
         try
         {
             var directory = new DirectoryTileStore(dir);
-            ModelManifest onDisk = ModelManifest.Build(s.Model, s.ModelSha256, s.TokenizerSha256, ReceiptFormat.Arithmetic, directory, s.TileBytes);
+            ModelManifest onDisk = ModelManifest.Build(s.Model, s.ModelSha256, s.TokenizerSha256, directory, s.TileBytes, s.StopTokens);
             fromDirectory = ManifestFormat.HashHex(onDisk) == hash ? onDisk.HashTiles(onDisk.Reader(directory)) : "manifest differs";
         }
         finally
@@ -247,6 +260,9 @@ public static class Gate4Check
         TensorTiles swappedTiles = m.Tensors[w1] with { Tiles = [m.Tensors[w1].Tiles[1], m.Tensors[w1].Tiles[0], .. m.Tensors[w1].Tiles.Skip(2)] };
         int lastLayer = TileLayout.FirstTensorOfLayer(m.Config.Layers - 1);
 
+        ModelSettings settings = m.Config.Settings;
+        SealedManifest Resettle(ModelSettings x) => key.Seal(m with { Config = m.Config with { Settings = x }, Arithmetic = x.Arithmetic });
+
         var cases = new List<(string Name, SealedManifest Manifest, ManifestVerifyOptions Options)>
         {
             ("a tile with one bit flipped in the store", good, new(trusted, Damaged(d => d.Replace(firstTile, Flip(payload, length / 2))))),
@@ -263,6 +279,14 @@ public static class Gate4Check
             ("a tile dropped from a tensor, trusted reseal", key.Seal(WithTensor(0, embedding with { Tiles = [.. embedding.Tiles.Skip(1)] })), new(trusted)),
             ("tensor renamed, trusted reseal", key.Seal(WithTensor(1, m.Tensors[1] with { Name = "layers.0.attention_gain" })), new(trusted)),
             ("arithmetic name changed, trusted reseal", key.Seal(m with { Arithmetic = "dotproof-int/0" }), new(trusted)),
+            ("the other arithmetic's name, trusted reseal", key.Seal(m with { Arithmetic = settings.Arithmetic == ModelSettings.Int1 ? ModelSettings.Int2 : ModelSettings.Int1 }), new(trusted)),
+            ("another rotary base, trusted reseal", Resettle(settings with { RopeBase = settings.RopeBase + 1 }), new(trusted, store)),
+            ("the other pair layout, trusted reseal", Resettle(settings with { RopeLayout = 1 - settings.RopeLayout }), new(trusted, store)),
+            ("another norm epsilon, trusted reseal", Resettle(settings with { NormEpsilonQ32 = settings.NormEpsilonQ32 + 1 }), new(trusted, store)),
+            ("query and key norms claimed, trusted reseal", Resettle(settings with { QkNorm = true }), new(trusted)),
+            ("settings of the other version, trusted reseal", Resettle(settings == ModelSettings.Llama2C ? SyntheticSettingsCheck.Settings : ModelSettings.Llama2C), new(trusted, store)),
+            ("stop tokens changed, seal left as it was", good with { Manifest = m with { StopTokens = [.. m.StopTokens, m.Config.VocabSize - 1] } }, new(trusted)),
+            ("a stop token outside the vocabulary, trusted reseal", key.Seal(m with { StopTokens = [m.Config.VocabSize] }), new(trusted)),
             ("valid seal by an untrusted key", other.Seal(m), new(trusted)),
             ("a receipt seal over the manifest's hash", good with { Seal = key.Sign(SealDomain.Receipt, ManifestFormat.Hash(m)) }, new(trusted)),
             ("ML-DSA-65 signature removed", good with { Seal = good.Seal with { MlDsa65Signature = [] } }, new(trusted)),
@@ -288,7 +312,11 @@ public static class Gate4Check
         {
             ("stored hash left stale after editing a tile id", json.Replace(firstHex, Convert.ToHexStringLower(SHA256.HashData(firstTile)))),
             ("unknown field added", json.Replace("\"format\":", "\"comment\": \"x\", \"format\":")),
-            ("unknown format", json.Replace(ManifestFormat.Format, "dotproof-manifest/9")),
+            ("unknown format", json.Replace(ManifestFormat.Name(m), "dotproof-manifest/9")),
+            ("the other format's name", json.Replace(ManifestFormat.Name(m), ManifestFormat.Version(m) == 1 ? ManifestFormat.Format2 : ManifestFormat.Format)),
+            ("a head size that isn't dim / heads", ManifestFormat.Version(m) == 1
+                ? json.Replace("\"seq_len\":", "\"head_size\": 8, \"seq_len\":")
+                : json.Replace($"\"head_size\": {m.Config.HeadSize}", $"\"head_size\": {m.Config.HeadSize * 2}")),
             ("unknown tensor kind", json.Replace("\"kind\": \"gains\"", "\"kind\": \"vector\"")),
             ("a tile id that isn't 32 bytes", json.Replace(firstHex, firstHex[..62])),
         })

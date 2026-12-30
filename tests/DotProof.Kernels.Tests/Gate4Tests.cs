@@ -18,6 +18,8 @@ public class Gate4Tests
 
     private static readonly Lazy<(ModelManifest Manifest, MemoryTileStore Store)> Synthetic = new(() => Gate4Check.Build(Gate4Check.Synthetic));
 
+    private static readonly Lazy<(ModelManifest Manifest, MemoryTileStore Store)> Settings = new(() => Gate4Check.Build(Gate4Check.SyntheticSettings));
+
     private static void AllPass(IEnumerable<Gate4Result> results, int atLeast = 1)
     {
         var list = results.ToList();
@@ -55,7 +57,7 @@ public class Gate4Tests
     public void Signed_manifests_verify_and_every_tampering_is_rejected()
     {
         (ModelManifest m, MemoryTileStore store) = Synthetic.Value;
-        AllPass(Gate4Check.Manifests(Gate4Check.Synthetic, m, store, ReceiptSigningKey.Generate()), 30);
+        AllPass(Gate4Check.Manifests(Gate4Check.Synthetic, m, store, ReceiptSigningKey.Generate()), 40);
     }
 
     [Fact]
@@ -66,6 +68,18 @@ public class Gate4Tests
         AllPass(Gate4Check.ReceiptsFromTiles(Gate4Check.Synthetic, m, store, key, 0, 0, Gate3Check.SyntheticGreedyHead), 6);
         AllPass(Gate4Check.ReceiptsFromTiles(Gate4Check.Synthetic, m, store, key, SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
             Gate3Check.SyntheticSampledHead), 6);
+    }
+
+    [Fact]
+    public void A_model_with_other_settings_runs_from_tiles_and_its_manifest_pins_them()
+    {
+        (ModelManifest m, MemoryTileStore store) = Settings.Value;
+        Gate4Subject s = Gate4Check.SyntheticSettings;
+        AllPass(Gate4Check.Tiles(s, m, store, Gate4Check.SettingsManifestSha256, Gate4Check.SettingsTiles), 7);
+        AllPass(Gate4Check.Plans(s, m, store, SyntheticSettingsCheck.GreedyLogitsSha256), 1 + 3 * (m.Config.Layers + 1));
+        AllPass(Gate4Check.Manifests(s, m, store, ReceiptSigningKey.Generate()), 40);
+        AllPass(Gate4Check.ReceiptsFromTiles(s, m, store, ReceiptSigningKey.Generate(), SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
+            Gate3Check.SettingsSampledHead), 6);
     }
 
     [Fact]

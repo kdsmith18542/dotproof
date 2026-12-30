@@ -5,7 +5,7 @@ namespace DotProof.Model;
 
 /// <summary>What one generation run produced.</summary>
 /// <param name="PromptTokens">The encoded prompt, starting with BOS.</param>
-/// <param name="Tokens">The generated tokens, in order (including a final BOS if the model produced one and stopped).</param>
+/// <param name="Tokens">The generated tokens, in order (including a final stop token if the model produced one).</param>
 /// <param name="LogitsSha256">SHA-256 of every logits vector the run produced, each as little-endian int32, in order.</param>
 public sealed record GenerationResult(int[] PromptTokens, int[] Tokens, string LogitsSha256);
 
@@ -98,9 +98,25 @@ public static class Generator
         (int)Math.Min(seqLen, Math.Max(promptTokens, (long)promptTokens + maxNewTokens - 1));
 
     /// <summary>
+    /// Runs as the overload that takes stop tokens does, stopping at BOS (as llama2.c does) or, if
+    /// <paramref name="stopAtBos"/> is false, at no token. A model with other settings than llama2.c's may use token 1
+    /// for something else, so it has to name its stop tokens.
+    /// </summary>
+    public static GenerationResult Run(Transformer model, int[] promptTokens, int maxNewTokens, Sampler sampler, bool stopAtBos = true,
+        bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null, int prefillChunk = 0) =>
+        Run(model, promptTokens, maxNewTokens, sampler, StopsFor(model.Config, stopAtBos), batchedPrefill, onLogits, prefillChunk);
+
+    /// <summary>The stop tokens <paramref name="stopAtBos"/> means for a llama2.c model; throws for a model with other settings.</summary>
+    public static IReadOnlyList<int> StopsFor(ModelConfig config, bool stopAtBos)
+    {
+        if (!stopAtBos) return [];
+        if (config.Settings != ModelSettings.Llama2C) throw new ArgumentException("This model doesn't have llama2.c's settings, so name its stop tokens.", nameof(stopAtBos));
+        return StopTokens.Llama2C;
+    }
+
+    /// <summary>
     /// Runs the prompt as one batch, then generates up to <paramref name="maxNewTokens"/> tokens one at a time.
-    /// Stops early when the model produces BOS (as llama2.c does) unless <paramref name="stopAtBos"/> is false,
-    /// and at the model's context length.
+    /// Stops early when the model produces one of <paramref name="stopTokens"/>, and at the model's context length.
     /// </summary>
     /// <param name="batchedPrefill">
     /// True runs the prompt as one batch; false runs it one token at a time. Both give the same bits, which Gate 2 checks.
@@ -109,12 +125,13 @@ public static class Generator
     /// With <paramref name="batchedPrefill"/>, the most prompt tokens to run in one batch; 0 means the whole prompt.
     /// Smaller batches need smaller activation buffers (see <see cref="BudgetPlanner"/>) and give the same bits.
     /// </param>
-    public static GenerationResult Run(Transformer model, int[] promptTokens, int maxNewTokens, Sampler sampler, bool stopAtBos = true,
+    public static GenerationResult Run(Transformer model, int[] promptTokens, int maxNewTokens, Sampler sampler, IReadOnlyList<int> stopTokens,
         bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null, int prefillChunk = 0)
     {
+        ArgumentNullException.ThrowIfNull(stopTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(maxNewTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(prefillChunk);
-        if (promptTokens.Length == 0) throw new ArgumentException("The prompt needs at least one token (BOS).", nameof(promptTokens));
+        if (promptTokens.Length == 0) throw new ArgumentException("The prompt needs at least one token.", nameof(promptTokens));
         int seqLen = model.Config.SeqLen;
         var logits = new int[model.Config.VocabSize];
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -134,7 +151,7 @@ public static class Generator
             onLogits?.Invoke(generated.Count, logits);
             int next = sampler.Next(logits);
             generated.Add(next);
-            if ((stopAtBos && next == Tokenizer.Bos) || generated.Count >= maxNewTokens || pos >= seqLen) break;
+            if (stopTokens.Contains(next) || generated.Count >= maxNewTokens || pos >= seqLen) break;
             model.Forward([next], pos, logits);
             pos++;
         }

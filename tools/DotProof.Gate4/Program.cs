@@ -31,7 +31,7 @@ using DotProof.Tools;
 //   plan --manifest FILE (--prompt-tokens N | --tokens "1 2 3") [--steps N] --memory BYTES [--max-macs N] [--sampling]
 //   verify-manifest --trust FILE [--tiles DIR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...] [--verbose] MANIFEST...
 //   record --key FILE --manifest FILE --tiles DIR --out FILE (--prompt TEXT --tokenizer FILE | --tokens "1 2 3")
-//          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos] [--path P] [--threads N]
+//          [--trust FILE] [--memory BYTES] [--steps N] [--temperature-q16 N] [--seed N] [--no-stop-at-bos | --stop-tokens 0,2] [--path P] [--threads N]
 //          [--password-env VAR] [--tile-cache BYTES] [--rotations F1,F2,...] [--revocations F1,F2,...]
 //          --password-env VAR gives the password of an encrypted signing key from environment variable VAR
 //          (keygen is the Gate 3 runner's); without it a plain signing-key file is read as before
@@ -68,7 +68,7 @@ try
             ["--trust", "--tiles", "--tile-cache", "--rotations", "--revocations"],
             ["--verbose"], Files: true), VerifyManifestCommand),
         "record" => (new CommandSpec(
-            ["--key", "--manifest", "--tiles", "--out", "--prompt", "--tokenizer", "--tokens", "--trust", "--memory", "--steps", "--temperature-q16", "--seed", "--path", "--threads", "--password-env", "--tile-cache", "--rotations", "--revocations"],
+            ["--key", "--manifest", "--tiles", "--out", "--prompt", "--tokenizer", "--tokens", "--trust", "--memory", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env", "--tile-cache", "--rotations", "--revocations"],
             ["--no-stop-at-bos"]), RecordCommand),
         "verify" => (new CommandSpec(
             ["--trust", "--manifest", "--tiles", "--memory", "--replay", "--at", "--tile-cache", "--rotations", "--revocations", "--spot-macs", "--spot-seed", "--path", "--threads"],
@@ -159,6 +159,8 @@ int Conformance()
 
     Run(Gate4Check.Synthetic, Gate4Check.SyntheticManifestSha256, Gate4Check.SyntheticTiles, SyntheticCheck.GreedyLogitsSha256,
         [(0, 0, Gate3Check.SyntheticGreedyHead), (SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed, Gate3Check.SyntheticSampledHead)]);
+    Run(Gate4Check.SyntheticSettings, Gate4Check.SettingsManifestSha256, Gate4Check.SettingsTiles, SyntheticSettingsCheck.GreedyLogitsSha256,
+        [(0, 0, null), (SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed, Gate3Check.SettingsSampledHead)]);
 
     if (!options.Has("--synthetic-only"))
     {
@@ -203,7 +205,7 @@ int TilesCommand()
     int tileBytes = options.Value("--tile-bytes") is string tb ? int.Parse(tb) : TileLayout.DefaultTileBytes;
     (QuantizedModel model, byte[] modelSha, byte[] tokSha, _) = LoadModel() ?? throw new ArgumentException("tiles needs --model-dir, --model and --tokenizer, or --synthetic.");
     var store = new DirectoryTileStore(dir);
-    ModelManifest m = ModelManifest.Build(model, modelSha, tokSha, ReceiptFormat.Arithmetic, store, tileBytes);
+    ModelManifest m = ModelManifest.Build(model, modelSha, tokSha, store, tileBytes);
     Console.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
     if (options.Value("--key") is string keyFile)
     {
@@ -277,12 +279,12 @@ int RecordCommand()
     if (!plan.Fits) return 1;
     var model = ReceiptModel.FromManifest(manifest, store, plan.ResidentLayers);
     ReceiptChain chain = Recorder.Record(model, prompt, steps, temperature, ulong.Parse(options.Value("--seed") ?? "0"),
-        !options.Has("--no-stop-at-bos"), PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk);
+        StopTokensOption(m), PathOption(), int.Parse(options.Value("--threads") ?? "1"), plan.PrefillChunk);
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     var weights = (TiledWeights)model.Model;
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
     Console.WriteLine($"Read {weights.TilesRead} tiles ({weights.BytesRead} bytes, with one pass to hash the integer model); streamed layers loaded {weights.LayerLoads} times");
-    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos)));
+    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos && !chain.Header.StopTokens.Contains(x))));
     Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
     PrintCache(store);
     return 0;
@@ -429,6 +431,14 @@ static long Bytes(string s)
     long n = long.Parse(scale == 1 ? s : s[..^1]);
     if (n < 0) throw new ArgumentException($"A memory budget can't be negative: {s}.");
     return checked(n * scale);
+}
+
+// The tokens record stops at: --stop-tokens, none with --no-stop-at-bos, or the manifest's.
+IReadOnlyList<int> StopTokensOption(ModelManifest m)
+{
+    if (options.Value("--stop-tokens") is not string s) return options.Has("--no-stop-at-bos") ? [] : m.StopTokens;
+    if (options.Has("--no-stop-at-bos")) throw new ArgumentException("--stop-tokens already replaces the manifest's stop tokens; don't add --no-stop-at-bos.");
+    return [.. s.Split(',').Select(int.Parse)];
 }
 
 IsaPath PathOption()

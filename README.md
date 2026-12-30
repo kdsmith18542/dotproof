@@ -16,7 +16,7 @@ Built so far: integer kernels, a conformance harness, a budget planner and tile 
 | 3 | Receipts and verifier | Done |
 | 4 | Budget planner, tile store, signed manifests | Done, with tiles in a local directory or memory |
 
-Added since Gate 4: a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
+Added since Gate 4: [model settings and stop tokens](#model-settings-and-stop-tokens) in hashes, manifests and receipts, a [tile cache](#gate-4), [encrypted signing keys](#encrypted-signing-keys), [key rotation](#key-rotation), [revocation](#revocation) and [receipt links](#receipt-links).
 
 Not built yet:
 
@@ -104,7 +104,7 @@ One small model end to end: [stories260K](https://huggingface.co/karpathy/tinyll
 | Activations | Q16.16. Before each matrix multiply, every row is quantized to int8 against its own max\|x\|, so batching rows never changes a result |
 | Matrix multiply | `Int8MatMul` on the chosen path; the int32 sums are rescaled with one 128-bit multiply and a rounded division |
 | Attention | exact 128-bit q·k, scaled by 1/sqrt(head size), Gate 1 softmax, exact 128-bit sum of p·v |
-| Other | Gate 1 RMSNorm (ε = 1e-5), interleaved RoPE with base 10000, SiLU · gate, saturating residual adds |
+| Other | Gate 1 RMSNorm, RoPE, SiLU · gate, saturating residual adds. ε, the rotary base and the pair layout are [model settings](#model-settings-and-stop-tokens); llama2.c models use 1e-5, 10000 and interleaved pairs |
 | Tokenizer | llama2.c's byte-pair encoding and decoding, with merge scores compared through integer keys made from their float bits |
 | Sampling | greedy (lowest token id on a tie), or temperature sampling: Gate 1 softmax and llama2.c's xorshift generator, all in integers |
 
@@ -125,15 +125,15 @@ Receipts and a verifier, in `src/DotProof.Receipts`. A receipt records one gener
 
 | Record | What it holds |
 | --- | --- |
-| Header | the arithmetic version (`dotproof-int/1`), SHA-256 of the checkpoint, the tokenizer and the integer model built from it, temperature (Q16.16), seed, whether BOS stops the run, the token limit and the prompt tokens |
+| Header | the arithmetic version (`dotproof-int/1`, or `dotproof-int/2` with the model's settings), SHA-256 of the checkpoint, the tokenizer and the integer model built from it, temperature (Q16.16), seed, the tokens that stop the run (BOS for a llama2.c model), the token limit and the prompt tokens |
 | Step (one per generated token) | the previous record's hash, step index, position, input token, SHA-256 of that step's logits (int32, as Gate 2 hashes them) and the token picked |
-| End | the previous record's hash, the step count and why the run stopped: BOS, the token limit or a full context |
+| End | the previous record's hash, the step count and why the run stopped: a stop token, the token limit or a full context |
 
-Each record's hash is SHA-256 over a fixed binary encoding that starts with a tag naming the record (`dotproof/receipt/1/step` and so on), so changing, adding, removing or reordering any record changes the end record's hash, the head. Receipts are written as JSON with every hash stored next to its record; reading a receipt recomputes them all and rejects the file if any differs, if a field is unknown, or if the format isn't `dotproof-receipt/1`.
+Each record's hash is SHA-256 over a fixed binary encoding that starts with a tag naming the record (`dotproof/receipt/1/step` and so on), so changing, adding, removing or reordering any record changes the end record's hash, the head. Receipts are written as JSON with every hash stored next to its record; reading a receipt recomputes them all and rejects the file if any differs, if a field is unknown, or if the format isn't `dotproof-receipt/1` or `dotproof-receipt/2` (see [Model settings and stop tokens](#model-settings-and-stop-tokens)).
 
 **Signatures.** The seal is two signatures over the same message (a seal tag, the key id and the head): ML-DSA-65 (FIPS 204, hedged, with context `dotproof-receipt/1`) and Ed25519 (RFC 8032). A receipt verifies only if both are valid, so forging one means breaking both: ML-DSA-65 keeps receipts safe from a future quantum computer, and Ed25519 keeps them safe if a flaw turns up in the much newer ML-DSA. The key id is SHA-256 over both public keys, so neither half can be swapped out. Both run in managed code ([BouncyCastle](https://www.bouncycastle.org/) for .NET, MIT licensed), because .NET's own ML-DSA needs OpenSSL 3.5 or recent Windows, is missing on macOS and WebAssembly, and .NET has no Ed25519. The tests pin known answers from fixed seeds that two other libraries (dilithium-py and pyca/cryptography) agree with. The two signatures add about 3.4 KB to a receipt, and the two public keys about 2 KB.
 
-**Verifying.** The verifier trusts only public keys it is given; the key inside a receipt is checked against them and never trusted by itself. It checks the key, both signatures and the chain's structure (positions, inputs, step count and stop reason must be what a real run writes), then that the model files and integer model match the header, and then replays:
+**Verifying.** The verifier trusts only public keys it is given; the key inside a receipt is checked against them and never trusted by itself. It checks the key, both signatures and the chain's structure (positions, inputs, step count and stop reason must be what a real run writes), then that the model files, settings and integer model match the header, and then replays:
 
 | Mode | Cost | Catches |
 | --- | --- | --- |
@@ -145,7 +145,7 @@ Signatures alone show who vouched for a run; only replay shows the run is true. 
 
 **What Gate 3 doesn't cover yet.** A receipt proves what the model computed for a prompt, not where the prompt came from or what happened to the text afterwards. There is no timestamp. Key rotation and revocation (below) can add and remove trust, but only a pinned root can revoke. A signing key file is plain text unless keygen encrypts it (see Encrypted signing keys below), so keep a plain one private (keygen makes it readable only by you on Unix; on Windows there is no such protection). Receipts don't chain by themselves, though sealed link statements can chain them (see Receipt links). Budget plans and manifests are Gate 4.
 
-The Gate 3 runner records receipts for the synthetic model and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 24 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
+The Gate 3 runner records receipts for two synthetic models (one with its own settings and stop tokens) and every Gate 2 case on every supported path, checks they are identical and match `tests/DotProof.Kernels.Tests/gate3-golden.json`, verifies each in all three modes, and checks that 37 kinds of tampered receipt are rejected, including false receipts re-signed with the trusted key. In CI every machine (x64, Arm64, macOS, Windows, WebAssembly) uploads its receipts, and three other runners replay all of them.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate3 -- --check tests/DotProof.Kernels.Tests/gate3-golden.json   # model from the Gate 2 runner's --fetch
@@ -164,7 +164,7 @@ A tile store, signed manifests and a budget planner, in `src/DotProof.Model` and
 
 **Tiles.** A model is cut into tiles of at most a chosen size (256 KiB by default; the conformance runs use 1 KiB and 4 KiB so small models still have many). Each matrix becomes tiles of whole int8 rows followed by tiles of its int64 row scales, and each norm becomes tiles of int32 gains. A tile's id is the SHA-256 of its bytes, so a store can only lose or damage a tile, never swap in another: every tile read is checked against its id and expected length. Tensors appear in a fixed order (`embedding`, then `layers.{l}.attention_norm`, `wq`, `wk`, `wv`, `wo`, `ffn_norm`, `w1`, `w2`, `w3` for each layer, `final_norm`, `classifier`), and the integer model's Gate 3 hash can be recomputed from the tiles alone.
 
-**Manifests.** A manifest (`dotproof-manifest/1`) lists the model config, the tile size, the checkpoint, tokenizer and integer-model hashes, and every tensor's shape and tile ids in order. It is sealed exactly like a receipt, with both ML-DSA-65 and Ed25519 and the same keys, but over its own tag (`dotproof/manifest/1/seal`) and ML-DSA context (`dotproof-manifest/1`), so a receipt seal can never pass as a manifest seal or the other way round. Verifying a manifest checks the trusted key, both signatures and that the layout is the one DotProof writes for that config; given a tile store it also reads every tile and checks the integer-model hash. Receipt files are unchanged from Gate 3: a receipt recorded from tiles is byte-identical to one recorded from the checkpoint, and the verifier can replay it from tiles.
+**Manifests.** A manifest (`dotproof-manifest/1`, or `/2` for a model with [its own settings or stop tokens](#model-settings-and-stop-tokens)) lists the model config, the tile size, the checkpoint, tokenizer and integer-model hashes, and every tensor's shape and tile ids in order. It is sealed exactly like a receipt, with both ML-DSA-65 and Ed25519 and the same keys, but over its own tag (`dotproof/manifest/1/seal`) and ML-DSA context (`dotproof-manifest/1`), so a receipt seal can never pass as a manifest seal or the other way round. Verifying a manifest checks the trusted key, both signatures and that the layout is the one DotProof writes for that config; given a tile store it also reads every tile and checks the integer-model hash. Receipt files are unchanged from Gate 3: a receipt recorded from tiles is byte-identical to one recorded from the checkpoint, and the verifier can replay it from tiles.
 
 **Planner.** Given a manifest, a run (prompt length, tokens to generate, sampling or not) and a budget (bytes and, optionally, multiply-adds), the planner keeps as many layers in memory as fit, then batches as many prompt tokens per forward pass as fit, and sizes the key/value cache to the positions the run can actually reach. Layers that don't fit are streamed through one layer-sized buffer. It predicts exactly the bytes held, the multiply-adds done and the bytes read from the store, and the tests check those numbers against what the run really allocates and reads. If nothing fits it says how much memory the smallest plan needs; with a compute limit it says how many tokens fit. Every plan gives the same bits. The planner also picks spot-check steps for a verifier: random steps (from the verifier's own seed) until a compute budget is used up.
 
@@ -174,7 +174,7 @@ Memory counts DotProof's own large arrays, not the .NET runtime or the tokenizer
 
 **What Gate 4 doesn't cover yet.** A manifest says which weights a key vouched for, not that the weights are any good or where the checkpoint came from. Tiles are fetched from a local directory or memory; there is no network store or prefetching. The in-memory cache (above) can save re-reading streamed layers from the underlying store within a process, but when two or more layers are streamed, each is still loaded into the layer buffer on every forward pass.
 
-The Gate 4 runner tiles the synthetic model and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 21 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and three other runners verify them all against tiles they build themselves.
+The Gate 4 runner tiles both synthetic models and stories260K, checks the manifests match `tests/DotProof.Kernels.Tests/gate4-golden.json`, runs every resident-layer count and several batch sizes on every supported path and checks the logits, memory, multiply-adds and store reads, sweeps budgets to check the planner picks the largest plan that fits, rejects 29 kinds of tampered manifest and damaged store, and records receipts from tiles at the smallest budget that must equal Gate 3's. In CI every machine uploads its signed manifests and receipts, and three other runners verify them all against tiles they build themselves.
 
 ```sh
 dotnet run -c Release --project tools/DotProof.Gate4 -- --check tests/DotProof.Kernels.Tests/gate4-golden.json   # model from the Gate 2 runner's --fetch
@@ -190,6 +190,35 @@ dotnet run -c Release --project tools/DotProof.Gate4 -- verify-manifest --trust 
 Keys come from the Gate 3 runner's `keygen`. `tools/DotProof.Gate4.Wasm` builds the same runner for WebAssembly; its `run.mjs` takes `-outdir` to copy the manifests out.
 
 Every runner stops with exit code 2 on an option its command doesn't take, an option given twice or an option without its value, so a mistyped `--revocations` can't pass as a check that was made. `--links` belongs to the Gate 3 runner's `verify`; the Gate 4 runner rejects it.
+
+## Model settings and stop tokens
+
+Some settings change what a model computes but show up in none of its tensors. The model's hash has to cover them, or the same weights run two ways would look like one model.
+
+| Setting | llama2.c models | SmolLM2-135M |
+| --- | --- | --- |
+| Rotary base | 10000 | 100000 |
+| RoPE pair layout | interleaved | half, as in Hugging Face files |
+| RMSNorm ε | 42950 / 2^32 (1e-5) | 42950 / 2^32 (1e-5) |
+| Stop tokens | 1 (BOS) | 0 |
+
+There are two versions of each format, and which one applies follows from the model and the run:
+
+| | Version 1 | Version 2 |
+| --- | --- | --- |
+| Arithmetic and model hash | `dotproof-int/1`: llama2.c's settings, which the name stands for | `dotproof-int/2`: any other settings, hashed with the weights |
+| Receipt | `dotproof-receipt/1`: `dotproof-int/1`, stopping at BOS or at no token | `dotproof-receipt/2`: any other run; the header lists the settings and the stop tokens |
+| Manifest | `dotproof-manifest/1`: `dotproof-int/1`, stopping at BOS | `dotproof-manifest/2`: any other model; adds the settings, head size and stop tokens |
+
+Version 1 is unchanged, so every existing hash, receipt and manifest stays valid, and llama2.c models still get version 1. The arithmetic itself is the same in both. A model or run fits exactly one version, and a file that claims the other is rejected. The version is part of the tag on every hashed record and at the start of the model hash, so a hash or seal for one never fits the other. Verifiers built before version 2 reject its files.
+
+- **Model hash.** `dotproof-int/2` hashes the ASCII bytes `dotproof-int/2`, the same eight int32 sizes as version 1, then the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0) as int32 and ε in Q32.32 as int64, then the tensors as before. All are little-endian.
+- **Stop tokens.** A list of token ids in ascending order without repeats, or empty. They don't affect the logits, so they are not in the model hash. The receipt records the list the run used and gives `stop_token` as the reason when it stopped at one; the manifest records the model's own list, which `record` uses unless told otherwise.
+- **Kept for later models.** The head size must be dim / heads and `qk_norm` must be false for now. They are in the formats because Qwen3 needs both, so supporting it won't need a third version.
+
+A llama2.c checkpoint doesn't record its settings, so the library takes them as an argument (`QuantizedModel.FromCheckpoint(checkpoint, settings)`), and the runners assume llama2.c's. `record` takes `--stop-tokens 0,2` in both runners.
+
+The tests check that each setting changes the model hash and the logits, that Hugging Face's row order with half-split pairs gives the same bits as the original order with interleaved ones, that the checked-in Gate 3 receipt still verifies and is written back unchanged, and that changing any setting, the version or the stop tokens is caught.
 
 ## Encrypted signing keys
 

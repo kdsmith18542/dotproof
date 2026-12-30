@@ -7,8 +7,8 @@ namespace DotProof.Model;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Activations are Q16.16 throughout. Each block does: RMSNorm (ε = 1e−5), the q, k and v projections, RoPE
-/// (interleaved pairs, base 10000) on q and k, causal attention with grouped key/value heads, the output
+/// Activations are Q16.16 throughout. Each block does: RMSNorm, the q, k and v projections, RoPE on q and k
+/// (ε, the rotary base and the pair layout come from <see cref="ModelConfig.Settings"/>), causal attention with grouped key/value heads, the output
 /// projection and a residual add; then RMSNorm, SiLU(w1·x) × (w3·x), w2 and a second residual add. A final
 /// RMSNorm and the classifier give the logits, in Q16.16.
 /// </para>
@@ -31,12 +31,6 @@ namespace DotProof.Model;
 /// </remarks>
 public sealed class Transformer
 {
-    /// <summary>RMSNorm ε = 1e−5 in Q32.32 (round(1e−5 × 2^32)), as llama2.c uses.</summary>
-    public const long EpsilonQ32 = 42950;
-
-    /// <summary>RoPE base used by llama2.c and Llama 2.</summary>
-    public const int RopeBase = 10_000;
-
     public IModelWeights Weights { get; }
     public ModelConfig Config => _c;
     public IsaPath Path { get; }
@@ -66,10 +60,11 @@ public sealed class Transformer
         if (!Int8MatMul.IsSupported(path)) throw new PlatformNotSupportedException($"{path} is not supported on this machine.");
         ArgumentOutOfRangeException.ThrowIfLessThan(maxThreads, 1);
         (Weights, Path, MaxThreads, _c) = (weights, path, maxThreads, weights.Config);
+        if (_c.Settings.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(weights));
         ArgumentOutOfRangeException.ThrowIfNegative(maxPositions);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxPositions, _c.SeqLen);
         MaxPositions = maxPositions == 0 ? _c.SeqLen : maxPositions;
-        _rope = new RopeTable(_c.HeadSize, RopeBase, RopeLayout.Interleaved);
+        _rope = new RopeTable(_c.HeadSize, _c.Settings.RopeBase, _c.Settings.RopeLayout);
         _invSqrtHeadQ32 = RmsNorm.Sqrt((UInt128.One << 64) / (uint)_c.HeadSize);
         _keyCache = new int[(long)_c.Layers * MaxPositions * _c.KvDim];
         _valueCache = new int[_keyCache.Length];
@@ -172,7 +167,7 @@ public sealed class Transformer
 
         if (logits.IsEmpty) return;
         Span<int> last = xn[..dim];
-        RmsNorm.Apply(x.Slice((m - 1) * dim, dim), Weights.FinalNorm, EpsilonQ32, last);
+        RmsNorm.Apply(x.Slice((m - 1) * dim, dim), Weights.FinalNorm, _c.Settings.NormEpsilonQ32, last);
         Apply(Weights.Classifier, last, logits, 1);
     }
 
@@ -193,7 +188,7 @@ public sealed class Transformer
     private void Norm(ReadOnlySpan<int> x, int[] gains, Span<int> y, int rows)
     {
         int d = _c.Dim;
-        for (int r = 0; r < rows; r++) RmsNorm.Apply(x.Slice(r * d, d), gains, EpsilonQ32, y.Slice(r * d, d));
+        for (int r = 0; r < rows; r++) RmsNorm.Apply(x.Slice(r * d, d), gains, _c.Settings.NormEpsilonQ32, y.Slice(r * d, d));
     }
 
     private static void AddInPlace(Span<int> x, ReadOnlySpan<int> y)

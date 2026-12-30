@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DotProof.Kernels;
+using DotProof.Model;
 
 namespace DotProof.Receipts;
 
@@ -30,10 +32,12 @@ public static class ReceiptFile
         ReceiptChain c = receipt.Chain;
         IReadOnlyList<byte[]> hashes = c.RecordHashes();
         ReceiptHeader h = c.Header;
+        bool v1 = h.Version == 1;
         var dto = new ReceiptDto(
-            ReceiptFormat.Format,
-            new HeaderDto(h.Arithmetic, Hex(h.ModelSha256), Hex(h.TokenizerSha256), Hex(h.QuantizedSha256), h.TemperatureQ16,
-                h.Seed.ToString(CultureInfo.InvariantCulture), h.StopAtBos, h.MaxNewTokens, h.PromptTokens, Hex(hashes[0])),
+            ReceiptFormat.Name(h.Version),
+            new HeaderDto(h.Arithmetic, Hex(h.ModelSha256), Hex(h.TokenizerSha256), Hex(h.QuantizedSha256),
+                v1 ? null : SettingsDto.Of(h.Settings), h.TemperatureQ16, h.Seed.ToString(CultureInfo.InvariantCulture),
+                v1 ? h.StopTokens.Count > 0 : null, v1 ? null : [.. h.StopTokens], h.MaxNewTokens, h.PromptTokens, Hex(hashes[0])),
             [.. c.Steps.Select((s, i) => new StepDto(s.Index, s.Position, s.InputToken, Hex(s.LogitsSha256), s.Token, Hex(hashes[i + 1])))],
             new EndDto(c.End.StepCount, ReasonName(c.End.Reason), Hex(hashes[^1])),
             new SealDto(receipt.Seal.PublicKey.KeyIdHex,
@@ -51,13 +55,30 @@ public static class ReceiptFile
         ReceiptDto dto;
         try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.ReceiptDto) ?? throw new InvalidDataException("Empty receipt."); }
         catch (JsonException e) { throw new InvalidDataException($"Not a receipt: {e.Message}", e); }
-        if (dto.Format != ReceiptFormat.Format) throw new InvalidDataException($"Unknown receipt format {dto.Format ?? "(none)"}.");
+        if (dto.Format is not (ReceiptFormat.Format or ReceiptFormat.Format2)) throw new InvalidDataException($"Unknown receipt format {dto.Format ?? "(none)"}.");
         HeaderDto hd = Need(dto.Header, "header");
+        // Each format has its own fields; one that belongs to the other format is an error, never ignored.
+        ModelSettings settings;
+        int[] stopTokens;
+        if (dto.Format == ReceiptFormat.Format)
+        {
+            if (hd.Settings is not null || hd.StopTokens is not null) throw new InvalidDataException($"A {ReceiptFormat.Format} receipt has no settings or stop_tokens.");
+            settings = ModelSettings.Llama2C;
+            stopTokens = hd.StopAtBos ?? throw new InvalidDataException("The receipt has no stop_at_bos.") ? [.. StopTokens.Llama2C] : [];
+        }
+        else
+        {
+            if (hd.StopAtBos is not null) throw new InvalidDataException($"A {ReceiptFormat.Format2} receipt has stop_tokens, not stop_at_bos.");
+            settings = Need(hd.Settings, "settings").Read();
+            stopTokens = Need(hd.StopTokens, "stop_tokens");
+        }
         if (!ulong.TryParse(Need(hd.Seed, "seed"), NumberStyles.None, CultureInfo.InvariantCulture, out ulong seed))
             throw new InvalidDataException("The seed is not a whole number.");
         var header = new ReceiptHeader(Need(hd.Arithmetic, "arithmetic"), Digest(hd.ModelSha256, "model_sha256"),
             Digest(hd.TokenizerSha256, "tokenizer_sha256"), Digest(hd.QuantizedSha256, "quantized_sha256"),
-            hd.TemperatureQ16, seed, hd.StopAtBos, hd.MaxNewTokens, Need(hd.PromptTokens, "prompt_tokens"));
+            settings, hd.TemperatureQ16, seed, stopTokens, hd.MaxNewTokens, Need(hd.PromptTokens, "prompt_tokens"));
+        if (ReceiptFormat.Name(header.Version) != dto.Format)
+            throw new InvalidDataException($"This run is written as {ReceiptFormat.Name(header.Version)}, not {dto.Format}.");
         StepDto[] stepDtos = Need(dto.Steps, "steps");
         var steps = stepDtos.Select(s => new ReceiptStep(s.Index, s.Position, s.InputToken, Digest(s.LogitsSha256, "logits_sha256"), s.Token)).ToArray();
         EndDto ed = Need(dto.End, "end");
@@ -353,6 +374,7 @@ public static class ReceiptFile
         StopReason.Bos => "bos",
         StopReason.TokenLimit => "token_limit",
         StopReason.ContextFull => "context_full",
+        StopReason.StopToken => "stop_token",
         _ => throw new ArgumentOutOfRangeException(nameof(r)),
     };
 
@@ -361,7 +383,22 @@ public static class ReceiptFile
         "bos" => StopReason.Bos,
         "token_limit" => StopReason.TokenLimit,
         "context_full" => StopReason.ContextFull,
+        "stop_token" => StopReason.StopToken,
         _ => throw new InvalidDataException($"Unknown stop_reason {s}."),
+    };
+
+    internal static string LayoutName(RopeLayout l) => l switch
+    {
+        RopeLayout.Interleaved => "interleaved",
+        RopeLayout.Half => "half",
+        _ => throw new ArgumentOutOfRangeException(nameof(l)),
+    };
+
+    internal static RopeLayout ParseLayout(string s) => s switch
+    {
+        "interleaved" => RopeLayout.Interleaved,
+        "half" => RopeLayout.Half,
+        _ => throw new InvalidDataException($"Unknown rope_layout {s}."),
     };
 
     internal static string Hex(byte[] b) => Convert.ToHexStringLower(b);
@@ -396,12 +433,32 @@ internal sealed record HeaderDto(
     [property: JsonPropertyName("model_sha256")] string? ModelSha256,
     [property: JsonPropertyName("tokenizer_sha256")] string? TokenizerSha256,
     [property: JsonPropertyName("quantized_sha256")] string? QuantizedSha256,
+    [property: JsonPropertyName("settings"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SettingsDto? Settings, // format 2 only
     [property: JsonPropertyName("temperature_q16")] int TemperatureQ16,
     [property: JsonPropertyName("seed")] string? Seed, // a string, because JavaScript numbers can't hold every uint64
-    [property: JsonPropertyName("stop_at_bos")] bool StopAtBos,
+    [property: JsonPropertyName("stop_at_bos"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? StopAtBos, // format 1 only
+    [property: JsonPropertyName("stop_tokens"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? StopTokens, // format 2 only
     [property: JsonPropertyName("max_new_tokens")] int MaxNewTokens,
     [property: JsonPropertyName("prompt_tokens")] int[]? PromptTokens,
     [property: JsonPropertyName("hash")] string? Hash);
+
+/// <summary>A model's settings in a receipt or manifest file. Every field must be there.</summary>
+internal sealed record SettingsDto(
+    [property: JsonPropertyName("rope_base")] int? RopeBase,
+    [property: JsonPropertyName("rope_layout")] string? RopeLayout,
+    [property: JsonPropertyName("norm_epsilon_q32")] long? NormEpsilonQ32,
+    [property: JsonPropertyName("qk_norm")] bool? QkNorm)
+{
+    public static SettingsDto Of(ModelSettings s) => new(s.RopeBase, ReceiptFile.LayoutName(s.RopeLayout), s.NormEpsilonQ32, s.QkNorm);
+
+    public ModelSettings Read() => new(
+        RopeBase ?? throw Missing("rope_base"),
+        ReceiptFile.ParseLayout(RopeLayout ?? throw Missing("rope_layout")),
+        NormEpsilonQ32 ?? throw Missing("norm_epsilon_q32"),
+        QkNorm ?? throw Missing("qk_norm"));
+
+    private static InvalidDataException Missing(string name) => new($"The settings have no {name}.");
+}
 
 internal sealed record StepDto(
     [property: JsonPropertyName("index")] int Index,

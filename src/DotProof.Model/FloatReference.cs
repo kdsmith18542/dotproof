@@ -12,11 +12,16 @@ public sealed class FloatReference
     private readonly ModelConfig _c;
     private readonly double[] _emb, _rmsAtt, _wq, _wk, _wv, _wo, _rmsFfn, _w1, _w2, _w3, _rmsFinal, _cls;
     private readonly double[] _keyCache, _valueCache;
-    private const double Epsilon = 1e-5;
+    private readonly double _epsilon, _ropeBase;
+    private readonly bool _interleaved;
 
-    public FloatReference(Llama2Checkpoint ck)
+    /// <param name="settings">The model's settings, which a llama2.c file doesn't record; null means llama2.c's own.</param>
+    public FloatReference(Llama2Checkpoint ck, ModelSettings? settings = null)
     {
         _c = ck.Config;
+        ModelSettings s = settings ?? ModelSettings.Llama2C;
+        if (s.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(settings));
+        (_epsilon, _ropeBase, _interleaved) = (s.NormEpsilonQ32 / 4294967296.0, s.RopeBase, s.RopeLayout == Kernels.RopeLayout.Interleaved);
         static double[] D(uint[] bits) => Array.ConvertAll(bits, b => (double)BitConverter.UInt32BitsToSingle(b));
         (_emb, _rmsAtt, _wq, _wk, _wv, _wo) = (D(ck.TokenEmbedding), D(ck.RmsAtt), D(ck.Wq), D(ck.Wk), D(ck.Wv), D(ck.Wo));
         (_rmsFfn, _w1, _w2, _w3, _rmsFinal, _cls) = (D(ck.RmsFfn), D(ck.W1), D(ck.W2), D(ck.W3), D(ck.RmsFinal), D(ck.Classifier));
@@ -46,10 +51,12 @@ public sealed class FloatReference
             for (int i = 0; i < dim; i += 2)
             {
                 int headDim = i % hs;
-                double freq = 1.0 / Math.Pow(10000.0, headDim / (double)hs);
+                double freq = 1.0 / Math.Pow(_ropeBase, headDim / (double)hs);
                 double val = pos * freq, fcr = Math.Cos(val), fci = Math.Sin(val);
-                Rotate(q, i, fcr, fci);
-                if (i < kvDim) Rotate(k, i, fcr, fci);
+                // The pair's two elements: next to each other, or half a head apart.
+                int a = _interleaved ? i : i - headDim + headDim / 2, b = _interleaved ? i + 1 : a + hs / 2;
+                Rotate(q, a, b, fcr, fci);
+                if (i < kvDim) Rotate(k, a, b, fcr, fci);
             }
             long lo = (long)l * _c.SeqLen * kvDim;
             Array.Copy(k, 0, _keyCache, lo + (long)pos * kvDim, kvDim);
@@ -92,18 +99,18 @@ public sealed class FloatReference
         return logits;
     }
 
-    private static void Rotate(double[] a, int i, double c, double s)
+    private static void Rotate(double[] x, int a, int b, double c, double s)
     {
-        double v0 = a[i], v1 = a[i + 1];
-        a[i] = v0 * c - v1 * s;
-        a[i + 1] = v0 * s + v1 * c;
+        double v0 = x[a], v1 = x[b];
+        x[a] = v0 * c - v1 * s;
+        x[b] = v0 * s + v1 * c;
     }
 
-    private static void RmsNorm(double[] o, double[] x, double[] w, int offset)
+    private void RmsNorm(double[] o, double[] x, double[] w, int offset)
     {
         double ss = 0;
         foreach (double v in x) ss += v * v;
-        double scale = 1.0 / Math.Sqrt(ss / x.Length + Epsilon);
+        double scale = 1.0 / Math.Sqrt(ss / x.Length + _epsilon);
         for (int i = 0; i < x.Length; i++) o[i] = w[offset + i] * (scale * x[i]);
     }
 

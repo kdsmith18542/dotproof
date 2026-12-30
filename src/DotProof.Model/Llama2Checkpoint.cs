@@ -5,6 +5,9 @@ namespace DotProof.Model;
 /// <summary>Shape of a Llama 2 style model, as in llama2.c.</summary>
 public sealed record ModelConfig(int Dim, int HiddenDim, int Layers, int Heads, int KvHeads, int VocabSize, int SeqLen, bool SharedClassifier)
 {
+    /// <summary>The settings no tensor shows; llama2.c's unless the model says otherwise.</summary>
+    public ModelSettings Settings { get; init; } = ModelSettings.Llama2C;
+
     /// <summary>Size of one attention head.</summary>
     public int HeadSize => Dim / Heads;
 
@@ -26,7 +29,7 @@ public sealed record ModelConfig(int Dim, int HiddenDim, int Layers, int Heads, 
         if (Layers > 1 << 16) return "at most 2^16 layers";
         if ((long)VocabSize * Dim > Array.MaxLength || (long)HiddenDim * Dim > Array.MaxLength || (long)SeqLen * Layers * KvDim > Array.MaxLength)
             return "a tensor or the key/value cache would not fit in one array";
-        return null;
+        return Settings.Problem();
     }
 }
 

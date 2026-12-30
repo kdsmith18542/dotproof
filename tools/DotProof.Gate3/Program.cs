@@ -10,7 +10,7 @@ using DotProof.Tools;
 
 // Gate 3 runner: receipts and a verifier.
 //
-// With no command it runs the Gate 3 checks: receipts for the built-in synthetic model and for every Gate 2 case of
+// With no command it runs the Gate 3 checks: receipts for the two built-in synthetic models and for every Gate 2 case of
 // stories260K are recorded on every CPU path this machine supports and must be identical; each is sealed, written
 // to JSON and read back, and verified by full replay and step by step; and a set of tampered receipts must all be
 // rejected, including false receipts that the trusted key itself signed.
@@ -28,7 +28,8 @@ using DotProof.Tools;
 //          encrypted under the password in environment variable VAR (never taken as an argument, which shell
 //          history and process lists would keep)
 //   record --key FILE --out FILE MODEL (--prompt TEXT | --tokens "1 2 3") [--steps N] [--temperature-q16 N]
-//          [--seed N] [--no-stop-at-bos] [--path P] [--threads N] [--password-env VAR]
+//          [--seed N] [--no-stop-at-bos | --stop-tokens 0,2] [--path P] [--threads N] [--password-env VAR]
+//          (the run stops at BOS unless told otherwise; --stop-tokens lists the token ids to stop at instead)
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
 //          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
@@ -45,7 +46,7 @@ using DotProof.Tools;
 //          is encrypted, is the one in VAR, for both)
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
-// or --synthetic (the built-in synthetic model). verify also knows the synthetic model, and with --replay none
+// or --synthetic (the built-in synthetic model). verify also knows both synthetic models, and with --replay none
 // it needs no model. verify trusts only the key in --trust (and keys a valid rotation chain leads to from it),
 // never the key inside a receipt.
 // Each command accepts only its own options; any other is an error, never skipped (see CommandLine).
@@ -62,7 +63,7 @@ try
             ["--out", "--password-env"],
             []), KeyGen),
         "record" => (new CommandSpec(
-            ["--key", "--out", "--model-dir", "--model", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--path", "--threads", "--password-env"],
+            ["--key", "--out", "--model-dir", "--model", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env"],
             ["--synthetic", "--no-stop-at-bos"]), RecordCommand),
         "verify" => (new CommandSpec(
             ["--trust", "--model-dir", "--model", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
@@ -137,6 +138,12 @@ int Conformance()
     Report(Gate3Check.Honest("synthetic greedy", Gate3Check.SyntheticGreedy, Gate3Check.Synthetic, Gate3Check.SyntheticGreedyHead, key, Keep("synthetic greedy")));
     Report(Gate3Check.Honest("synthetic sampled", Gate3Check.SyntheticSampled, Gate3Check.Synthetic, Gate3Check.SyntheticSampledHead, key, Keep("synthetic sampled")));
     Report(Gate3Check.Tampered("synthetic sampled", Gate3Check.SyntheticSampled(supported[^1]), Gate3Check.Synthetic, key));
+
+    Console.WriteLine();
+    Console.WriteLine("== synthetic model with its own settings and stop tokens (built in, pinned head hashes)");
+    Report(Gate3Check.Honest("settings greedy", Gate3Check.SettingsGreedy, Gate3Check.SyntheticSettings, Gate3Check.SettingsGreedyHead, key, Keep("settings greedy")));
+    Report(Gate3Check.Honest("settings sampled", Gate3Check.SettingsSampled, Gate3Check.SyntheticSettings, Gate3Check.SettingsSampledHead, key, Keep("settings sampled")));
+    Report(Gate3Check.Tampered("settings sampled", Gate3Check.SettingsSampled(supported[^1]), Gate3Check.SyntheticSettings, key));
 
     if (options.Has("--synthetic-only"))
         return Finish(failures);
@@ -227,10 +234,10 @@ int RecordCommand()
         ? [.. t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
         : tokenizer!.Encode(options.Value("--prompt") ?? throw new ArgumentException("record needs --prompt TEXT or --tokens \"1 2 3\"."));
     ReceiptChain chain = Recorder.Record(model, prompt, int.Parse(options.Value("--steps") ?? "256"), int.Parse(options.Value("--temperature-q16") ?? "0"),
-        ulong.Parse(options.Value("--seed") ?? "0"), !options.Has("--no-stop-at-bos"), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
+        ulong.Parse(options.Value("--seed") ?? "0"), StopTokensOption(), PathOption(), int.Parse(options.Value("--threads") ?? "1"));
     File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
     Console.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
-    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos)));
+    if (tokenizer is not null) Console.WriteLine(tokenizer.Decode(prompt[^1], chain.Steps.Select(s => s.Token).Where(x => x != Tokenizer.Bos && !chain.Header.StopTokens.Contains(x))));
     Console.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
     return 0;
 }
@@ -290,7 +297,7 @@ int VerifyCommand()
     int[]? steps = options.Value("--at") is string s ? [.. s.Split(',').Select(int.Parse)] : null;
     if (mode == ReplayMode.Steps && steps is null) throw new ArgumentException("--replay steps needs --at 0,5,-1.");
     if (mode != ReplayMode.Steps && steps is not null) throw new ArgumentException("--at needs --replay steps.");
-    var models = new List<ReceiptModel> { Gate3Check.Synthetic };
+    var models = new List<ReceiptModel>(Gate3Check.BuiltIn);
     if (LoadModel() is (ReceiptModel m, _)) models.Insert(0, m);
 
     IReadOnlyList<ReceiptPublicKey> trustedKeys = [trusted];
@@ -357,6 +364,14 @@ int VerifyCommand()
         return (m, Tokenizer.Parse(tokBytes, m.Model.Config.VocabSize));
     }
     return null;
+}
+
+// The tokens record stops at: --stop-tokens, none with --no-stop-at-bos, or BOS.
+IReadOnlyList<int> StopTokensOption()
+{
+    if (options.Value("--stop-tokens") is not string s) return options.Has("--no-stop-at-bos") ? [] : StopTokens.Llama2C;
+    if (options.Has("--no-stop-at-bos")) throw new ArgumentException("--stop-tokens already replaces BOS; don't add --no-stop-at-bos.");
+    return [.. s.Split(',').Select(int.Parse)];
 }
 
 IsaPath PathOption()

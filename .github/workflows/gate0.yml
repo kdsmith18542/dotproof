@@ -225,6 +225,10 @@ jobs:
           if gate3 verify --trust keys/public-key.json --model-dir models bad.receipt.json; then
             echo "::error::A changed receipt verified."; exit 1
           fi
+          # Other stop tokens than BOS need receipt format 2.
+          gate3 record --key keys/signing-key.json --model-dir models --prompt "Once upon a time" --steps 64 --stop-tokens 2,1 --out stops.receipt.json
+          grep -q '"format": "dotproof-receipt/2"' stops.receipt.json
+          gate3 verify --trust keys/public-key.json --model-dir models stops.receipt.json
       - name: Encrypted signing key end to end
         run: |
           gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
@@ -270,6 +274,7 @@ jobs:
         run: dotnet build -c Release tools/DotProof.Gate4
       - name: Check every manifest and receipt from every machine against local tiles
         run: |
+          gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
           gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
           gate4 tiles --synthetic --tile-bytes 1024 --out tiles-synthetic
           gate4 tiles --model-dir models --tile-bytes 4096 --out tiles-stories260k
@@ -284,6 +289,9 @@ jobs:
               gate4 verify --trust "$d/public-key.json" --manifest "$d/$m.manifest.json" --tiles tiles-$m --memory 200k \
                 --replay spot "$d/$m.receipt.json"
             done
+            # The model with its own settings: a format 2 manifest, and a format 2 receipt recorded from tiles.
+            gate4 verify-manifest --trust "$d/public-key.json" "$d/synthetic-settings.manifest.json"
+            gate3 verify --trust "$d/public-key.json" "$d/synthetic-settings.receipt.json"
           done
       - name: A manifest doesn't verify under another machine's key
         run: |

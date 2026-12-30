@@ -22,6 +22,26 @@ public static class Gate3Check
     public static ReceiptModel Synthetic { get; } = new(SyntheticCheck.Model,
         SHA256.HashData(SyntheticModel.ModelFile(SyntheticCheck.Seed)), SHA256.HashData(SyntheticModel.TokenizerFile()));
 
+    /// <summary>Head hashes of the receipts of the second synthetic model (<see cref="SyntheticSettingsCheck"/>), in receipt format 2.</summary>
+    public const string SettingsGreedyHead = "2944567d85ecab9cbb5887286b1e03037dd03b31b72dc7f4b85c9ce45e2e5297";
+    public const string SettingsSampledHead = "67473ec4f3a7031a76f55c20ee62b73ebb827b75f268be75ccea4be381e53b5a";
+
+    /// <summary>The second synthetic model, whose settings aren't llama2.c's, with the SHA-256 of its generated files.</summary>
+    public static ReceiptModel SyntheticSettings { get; } = new(SyntheticSettingsCheck.Model,
+        SHA256.HashData(SyntheticModel.ModelFile(SyntheticSettingsCheck.Seed, sharedClassifier: false)), SHA256.HashData(SyntheticModel.TokenizerFile()));
+
+    /// <summary>The built-in models, for a verifier that is given a receipt for one of them.</summary>
+    public static IReadOnlyList<ReceiptModel> BuiltIn { get; } = [Synthetic, SyntheticSettings];
+
+    /// <summary>A greedy run that ends at a stop token.</summary>
+    public static ReceiptChain SettingsGreedy(IsaPath path, int maxThreads = 1) =>
+        Recorder.Record(SyntheticSettings, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps, 0, 0, SyntheticSettingsCheck.StopTokens, path, maxThreads);
+
+    /// <summary>A sampled run with no stop tokens.</summary>
+    public static ReceiptChain SettingsSampled(IsaPath path, int maxThreads = 1) =>
+        Recorder.Record(SyntheticSettings, SyntheticCheck.Prompt, SyntheticSettingsCheck.Steps, SyntheticCheck.SampledTemperatureQ16, SyntheticCheck.SampledSeed,
+            [], path, maxThreads);
+
     public static ReceiptChain SyntheticGreedy(IsaPath path, int maxThreads = 1) =>
         Recorder.Record(Synthetic, SyntheticCheck.Prompt, SyntheticCheck.Steps, 0, 0, stopAtBos: false, path, maxThreads);
 
@@ -92,6 +112,11 @@ public static class Gate3Check
         ReceiptStep[] swapped = Steps();
         (swapped[0], swapped[1]) = (swapped[1] with { Index = 0, Position = swapped[0].Position }, swapped[0] with { Index = 1, Position = swapped[1].Position });
 
+        // A receipt that names other settings, with the arithmetic name that goes with them.
+        SealedReceipt Resettle(ModelSettings s) => key.Seal(With(Steps(), header: h with { Settings = s, Arithmetic = s.Arithmetic }));
+        string otherArithmetic = h.Arithmetic == ModelSettings.Int1 ? ModelSettings.Int2 : ModelSettings.Int1;
+        ModelSettings otherSettings = h.Settings == ModelSettings.Llama2C ? SyntheticSettingsCheck.Settings : ModelSettings.Llama2C;
+
         var cases = new List<(string Name, SealedReceipt Receipt, VerifyOptions Options)>
         {
             ("token changed, seal left as it was", good with { Chain = With(changedToken) }, Full()),
@@ -106,6 +131,18 @@ public static class Gate3Check
             ("seed changed, trusted reseal", key.Seal(With(Steps(), header: h with { Seed = h.Seed + 1, TemperatureQ16 = h.TemperatureQ16 == 0 ? FixedPoint.One : h.TemperatureQ16 })), Full()),
             ("model hash changed, trusted reseal", key.Seal(With(Steps(), header: h with { ModelSha256 = SHA256.HashData(h.ModelSha256) })), Full()),
             ("arithmetic name changed, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = "dotproof-int/0" })), None()),
+            ("the other arithmetic's name, trusted reseal", key.Seal(With(Steps(), header: h with { Arithmetic = otherArithmetic })), None()),
+            ("another rotary base, trusted reseal", Resettle(h.Settings with { RopeBase = h.Settings.RopeBase + 1 }), Full()),
+            ("the other pair layout, trusted reseal", Resettle(h.Settings with { RopeLayout = 1 - h.Settings.RopeLayout }), Full()),
+            ("another norm epsilon, trusted reseal", Resettle(h.Settings with { NormEpsilonQ32 = h.Settings.NormEpsilonQ32 + 1 }), Full()),
+            ("another norm epsilon, trusted reseal, only one step rechecked", Resettle(h.Settings with { NormEpsilonQ32 = h.Settings.NormEpsilonQ32 + 1 }), Spot(mid)),
+            ("query and key norms claimed, trusted reseal", Resettle(h.Settings with { QkNorm = true }), None()),
+            ("settings of the other version, trusted reseal", Resettle(otherSettings), Full()),
+            ("stop tokens changed, seal left as it was", good with { Chain = With(Steps(), header: h with { StopTokens = [.. h.StopTokens, 499] }) }, None()),
+            ("a stop token the run went past, trusted reseal", key.Seal(With(Steps(), header: h with { StopTokens = StopTokens.Normalize([.. h.StopTokens, honest.Steps[mid].Token]) })), None()),
+            ("stop tokens out of order, trusted reseal", key.Seal(With(Steps(), header: h with { StopTokens = [499, 498] })), None()),
+            ("the other format's name for stopping at a token, trusted reseal", key.Seal(With(Steps()[..1], new ReceiptEnd(1, h.Version == 1 ? StopReason.StopToken : StopReason.Bos),
+                h with { StopTokens = h.Version == 1 && honest.Steps[0].Token != Tokenizer.Bos ? [] : [honest.Steps[0].Token] })), None()),
             ("stop reason changed, trusted reseal", key.Seal(With(Steps(), honest.End with { Reason = honest.End.Reason == StopReason.ContextFull ? StopReason.TokenLimit : StopReason.ContextFull })), None()),
             ("valid seal by an untrusted key", other.Seal(honest), None()),
             ("ML-DSA-65 signature removed", good with { Seal = good.Seal with { MlDsa65Signature = [] } }, None()),
@@ -124,12 +161,17 @@ public static class Gate3Check
 
         // Edits to the file itself, without recomputing the stored hashes.
         string json = ReceiptFile.Write(good);
+        string format = ReceiptFormat.Name(h.Version), otherFormat = ReceiptFormat.Name(3 - h.Version);
         string firstLogits = Convert.ToHexStringLower(honest.Steps[0].LogitsSha256);
         foreach ((string name, string edited) in new[]
         {
             ("stored hash left stale after editing a logits hash", json.Replace(firstLogits, Convert.ToHexStringLower(SHA256.HashData(honest.Steps[0].LogitsSha256)))),
             ("unknown field added", json.Replace("\"format\":", "\"comment\": \"x\", \"format\":")),
-            ("unknown format", json.Replace(ReceiptFormat.Format, "dotproof-receipt/9")),
+            ("unknown format", json.Replace(format, "dotproof-receipt/9")),
+            ("the other format's name", json.Replace(format, otherFormat)),
+            ("a field of the other format added", h.Version == 1
+                ? json.Replace("\"max_new_tokens\":", "\"stop_tokens\": [1], \"max_new_tokens\":")
+                : json.Replace("\"max_new_tokens\":", "\"stop_at_bos\": true, \"max_new_tokens\":")),
         })
         {
             bool rejected = edited != json && Throws(() => ReceiptFile.Read(edited));

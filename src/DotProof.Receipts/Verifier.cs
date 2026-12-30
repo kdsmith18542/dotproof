@@ -86,6 +86,10 @@ public static class Verifier
         ReceiptHeader h = chain.Header;
         bool sameFiles = Eq(model.ModelSha256, h.ModelSha256) && Eq(model.TokenizerSha256, h.TokenizerSha256);
         Add("model files", sameFiles, sameFiles ? "checkpoint and tokenizer SHA-256 match" : "the checkpoint or tokenizer given differs from the receipt's");
+        ModelSettings settings = model.Model.Config.Settings;
+        bool sameSettings = settings == h.Settings && settings.Arithmetic == h.Arithmetic;
+        Add("model settings", sameSettings, sameSettings ? $"{h.Arithmetic}, {Describe(settings)}"
+            : $"the receipt says {h.Arithmetic}, {Describe(h.Settings)}; the model given is {settings.Arithmetic}, {Describe(settings)}");
         bool sameQuant;
         try
         {
@@ -98,7 +102,7 @@ public static class Verifier
             Add("integer model", false, e.Message);
             return new VerifyResult(checks);
         }
-        if (!sameFiles || !sameQuant || structural is not null) return new VerifyResult(checks);
+        if (!sameFiles || !sameSettings || !sameQuant || structural is not null) return new VerifyResult(checks);
         string? contextProblem = CheckContext(chain, model.Model.Config);
         Add("context length", contextProblem is null, contextProblem ?? $"{h.PromptTokens.Length} + {chain.Steps.Count} tokens fit in {model.Model.Config.SeqLen}");
         if (contextProblem is not null) return new VerifyResult(checks);
@@ -117,13 +121,17 @@ public static class Verifier
 
     /// <summary>
     /// Problems a receipt can have without running the model, or null. A run writes step i at position
-    /// (prompt length − 1 + i), feeds the previous token, stops at the first BOS when told to, and says why it stopped.
+    /// (prompt length − 1 + i), feeds the previous token, stops at the first stop token, and says why it stopped.
     /// </summary>
     public static string? CheckStructure(ReceiptChain chain)
     {
         ReceiptHeader h = chain.Header;
-        if (h.Arithmetic != ReceiptFormat.Arithmetic) return $"made with arithmetic {h.Arithmetic}; this verifier has {ReceiptFormat.Arithmetic}";
-        if (h.PromptTokens.Length == 0) return "the prompt is empty (it must start with BOS)";
+        if (h.Arithmetic is not (ModelSettings.Int1 or ModelSettings.Int2))
+            return $"made with arithmetic {h.Arithmetic}; this verifier has {ModelSettings.Int1} and {ModelSettings.Int2}";
+        if (h.Settings.Problem() is string settingsProblem) return $"model settings: {settingsProblem}";
+        if (h.Settings.Arithmetic != h.Arithmetic) return $"made with arithmetic {h.Arithmetic}, but its settings ({Describe(h.Settings)}) belong to {h.Settings.Arithmetic}";
+        if (StopTokens.Problem(h.StopTokens) is string stopProblem) return stopProblem;
+        if (h.PromptTokens.Length == 0) return "the prompt is empty (a run needs at least one token)";
         if (h.MaxNewTokens < 1) return "max_new_tokens is below 1";
         if (h.TemperatureQ16 < 0) return "the temperature is negative";
         if (h.TemperatureQ16 > 0 && h.Seed == 0) return "sampling needs a nonzero seed";
@@ -141,20 +149,27 @@ public static class Verifier
             if (s.Position != position) return $"step {i} is at position {s.Position}; it must be {position}";
             if (s.InputToken != input) return $"step {i} says its input token is {s.InputToken}; the token before it is {input}";
             if (s.Token < 0) return $"step {i} has a negative token";
-            if (h.StopAtBos && s.Token == Tokenizer.Bos && i != n - 1) return $"step {i} produced BOS, but the run went on";
+            if (i != n - 1 && h.StopTokens.Contains(s.Token)) return $"step {i} produced stop token {s.Token}, but the run went on";
         }
-        bool endsInBos = h.StopAtBos && chain.Steps[^1].Token == Tokenizer.Bos;
+        bool endsInStop = h.StopTokens.Contains(chain.Steps[^1].Token);
+        StopReason atToken = Recorder.StopReasonFor(h);
+        if (chain.End.Reason is StopReason.Bos or StopReason.StopToken && chain.End.Reason != atToken)
+            return $"format {h.Version} calls stopping at a token {ReceiptFile.ReasonName(atToken)}, not {ReceiptFile.ReasonName(chain.End.Reason)}";
         string? reason = chain.End.Reason switch
         {
-            StopReason.Bos when !endsInBos => "the stop reason is BOS, but the last token isn't BOS (or the run doesn't stop at BOS)",
-            StopReason.TokenLimit when endsInBos => "the last token is BOS, so the run stopped there, not at the token limit",
+            StopReason.Bos or StopReason.StopToken when !endsInStop => "the stop reason is a stop token, but the last token isn't one of the run's stop tokens",
+            StopReason.TokenLimit when endsInStop => "the last token is a stop token, so the run stopped there, not at the token limit",
             StopReason.TokenLimit when n != h.MaxNewTokens => $"the stop reason is the token limit, but there are {n} of {h.MaxNewTokens} steps",
-            StopReason.ContextFull when endsInBos || n == h.MaxNewTokens => "the stop reason is a full context, but the run stopped for another reason first",
-            StopReason.Bos or StopReason.TokenLimit or StopReason.ContextFull => null,
+            StopReason.ContextFull when endsInStop || n == h.MaxNewTokens => "the stop reason is a full context, but the run stopped for another reason first",
+            StopReason.Bos or StopReason.StopToken or StopReason.TokenLimit or StopReason.ContextFull => null,
             _ => "unknown stop reason",
         };
         return reason;
     }
+
+    /// <summary>A model's settings in words, for messages.</summary>
+    internal static string Describe(ModelSettings s) =>
+        $"rotary base {s.RopeBase}, {(Enum.IsDefined(s.RopeLayout) ? ReceiptFile.LayoutName(s.RopeLayout) : "unknown")} pairs, epsilon {s.NormEpsilonQ32}/2^32{(s.QkNorm ? ", query and key norms" : "")}";
 
     private static string? CheckContext(ReceiptChain chain, ModelConfig config)
     {
@@ -162,17 +177,18 @@ public static class Verifier
         int last = h.PromptTokens.Length - 1 + chain.Steps.Count - 1; // position of the last logits
         if (h.PromptTokens.Length > config.SeqLen) return $"the prompt has {h.PromptTokens.Length} tokens; the model's context is {config.SeqLen}";
         if (last >= config.SeqLen) return $"the last step is at position {last}, past the model's context of {config.SeqLen}";
-        // The structure check has already tied BOS and the token limit to their reasons, so only a full context is left.
+        // The structure check has already tied the stop tokens and the token limit to their reasons, so only a full context is left.
         if (chain.End.Reason == StopReason.ContextFull && last != config.SeqLen - 1) return "the stop reason is a full context, but the context isn't full";
         if (h.PromptTokens.Concat(chain.Steps.Select(s => s.Token)).Any(t => t >= config.VocabSize))
             return $"a token is outside the vocabulary of {config.VocabSize}";
+        if (h.StopTokens.Any(t => t >= config.VocabSize)) return $"a stop token is outside the vocabulary of {config.VocabSize}";
         return null;
     }
 
     private static void ReplayAll(ReceiptChain chain, ReceiptModel model, VerifyOptions o, Action<string, bool, string> add)
     {
         ReceiptHeader h = chain.Header;
-        ReceiptChain again = Recorder.Record(model, h.PromptTokens, h.MaxNewTokens, h.TemperatureQ16, h.Seed, h.StopAtBos, o.Path, o.MaxThreads, o.PrefillChunk);
+        ReceiptChain again = Recorder.Record(model, h.PromptTokens, h.MaxNewTokens, h.TemperatureQ16, h.Seed, h.StopTokens, o.Path, o.MaxThreads, o.PrefillChunk);
         int n = Math.Min(chain.Steps.Count, again.Steps.Count);
         for (int i = 0; i < n; i++)
         {

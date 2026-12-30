@@ -15,13 +15,28 @@ public sealed record SealedManifest(ModelManifest Manifest, ReceiptSeal Seal);
 /// <remarks>
 /// Manifests are sealed like receipts, with both ML-DSA-65 and Ed25519 and the same keys, but over a different tag
 /// and ML-DSA-65 context (<c>dotproof-manifest/1</c>), so a receipt's seal is never a valid manifest seal or the
-/// other way round.
+/// other way round. Format 2 adds the model's settings, head size and stop tokens; the seal is the same, because the
+/// hash it signs already differs between the formats.
 /// </remarks>
 public static class ManifestFormat
 {
+    /// <summary>Models with llama2.c's settings that stop at BOS.</summary>
     public const string Format = "dotproof-manifest/1";
 
-    internal const string BodyTag = "dotproof/manifest/1/body";
+    /// <summary>Every other model.</summary>
+    public const string Format2 = "dotproof-manifest/2";
+
+    /// <summary>
+    /// The format a manifest is written in, which follows from the model it describes, as a receipt's does
+    /// (<see cref="ReceiptHeader.Version"/>): 1 if that says everything, 2 otherwise.
+    /// </summary>
+    public static int Version(ModelManifest m) => m.Arithmetic != ModelSettings.Int2 && m.Config.Settings == ModelSettings.Llama2C
+        && m.StopTokens.SequenceEqual(StopTokens.Llama2C) ? 1 : 2;
+
+    /// <summary>The format's name for a manifest.</summary>
+    public static string Name(ModelManifest m) => Version(m) == 1 ? Format : Format2;
+
+    internal static string BodyTag(int version) => $"dotproof/manifest/{version}/body";
     internal const string SealTag = "dotproof/manifest/1/seal";
     internal static readonly byte[] MlDsaContext = "dotproof-manifest/1"u8.ToArray();
 
@@ -33,12 +48,13 @@ public static class ManifestFormat
     public static byte[] Hash(ModelManifest m)
     {
         ArgumentNullException.ThrowIfNull(m);
-        Canonical c = new Canonical(BodyTag)
+        int version = Version(m);
+        Canonical c = new Canonical(BodyTag(version))
             .Text(m.Arithmetic)
             .Digest(m.ModelSha256).Digest(m.TokenizerSha256).Digest(m.QuantizedSha256)
-            .I32s(TileLayout.ConfigInts(m.Config))
-            .I32(m.TileBytes)
-            .U32((uint)m.Tensors.Count);
+            .I32s(TileLayout.ConfigInts(m.Config));
+        if (version != 1) c.I32(m.Config.HeadSize).Settings(m.Config.Settings).I32s([.. m.StopTokens]);
+        c.I32(m.TileBytes).U32((uint)m.Tensors.Count);
         foreach (TensorTiles t in m.Tensors)
         {
             c.Text(t.Name).U8((byte)t.Kind).I32(t.Rows).I32(t.Cols).U32((uint)t.Tiles.Count);
@@ -82,8 +98,9 @@ public static class ManifestVerifier
         bool ed = Try(() => seal.Ed25519Valid(SealDomain.Manifest, hash));
         Add("Ed25519 signature", ed, ed ? "valid" : "INVALID for this manifest and key");
 
-        bool arithmetic = m.Arithmetic == ReceiptFormat.Arithmetic;
-        Add("arithmetic", arithmetic, arithmetic ? m.Arithmetic : $"made for {m.Arithmetic}; this build runs {ReceiptFormat.Arithmetic}");
+        bool arithmetic = m.Arithmetic == m.Config.Settings.Arithmetic;
+        Add("arithmetic", arithmetic, arithmetic ? $"{m.Arithmetic}, {Verifier.Describe(m.Config.Settings)}"
+            : $"made for {m.Arithmetic}, but its settings ({Verifier.Describe(m.Config.Settings)}) belong to {m.Config.Settings.Arithmetic}");
         string? layout = m.CheckLayout();
         Add("layout", layout is null, layout ?? $"{m.Tensors.Count} tensors, {m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes");
         if (options.Store is null || layout is not null) return new VerifyResult(checks);
@@ -124,9 +141,12 @@ public static class ManifestFile
         ModelManifest m = sealedManifest.Manifest;
         ModelConfig c = m.Config;
         ReceiptSeal s = sealedManifest.Seal;
-        var dto = new ManifestDto(ManifestFormat.Format, m.Arithmetic, ReceiptFile.Hex(m.ModelSha256), ReceiptFile.Hex(m.TokenizerSha256),
+        bool v1 = ManifestFormat.Version(m) == 1;
+        var dto = new ManifestDto(ManifestFormat.Name(m), m.Arithmetic, ReceiptFile.Hex(m.ModelSha256), ReceiptFile.Hex(m.TokenizerSha256),
             ReceiptFile.Hex(m.QuantizedSha256),
-            new ConfigDto(c.Dim, c.HiddenDim, c.Layers, c.Heads, c.KvHeads, c.VocabSize, c.SeqLen, c.SharedClassifier),
+            new ConfigDto(c.Dim, c.HiddenDim, c.Layers, c.Heads, c.KvHeads, c.VocabSize, c.SeqLen, c.SharedClassifier,
+                v1 ? null : c.HeadSize),
+            v1 ? null : SettingsDto.Of(c.Settings), v1 ? null : [.. m.StopTokens],
             m.TileBytes,
             [.. m.Tensors.Select(t => new TensorDto(t.Name, KindName(t.Kind), t.Rows, t.Cols, [.. t.Tiles.Select(ReceiptFile.Hex)]))],
             ManifestFormat.HashHex(m),
@@ -144,14 +164,32 @@ public static class ManifestFile
         ManifestDto dto;
         try { dto = JsonSerializer.Deserialize(json, ManifestJson.Default.ManifestDto) ?? throw new InvalidDataException("Empty manifest."); }
         catch (JsonException e) { throw new InvalidDataException($"Not a manifest: {e.Message}", e); }
-        if (dto.Format != ManifestFormat.Format) throw new InvalidDataException($"Unknown manifest format {dto.Format ?? "(none)"}.");
+        if (dto.Format is not (ManifestFormat.Format or ManifestFormat.Format2)) throw new InvalidDataException($"Unknown manifest format {dto.Format ?? "(none)"}.");
         ConfigDto cd = Need(dto.Config, "config");
         var config = new ModelConfig(cd.Dim, cd.HiddenDim, cd.Layers, cd.Heads, cd.KvHeads, cd.VocabSize, cd.SeqLen, cd.SharedClassifier);
+        // Each format has its own fields; one that belongs to the other format is an error, never ignored.
+        IReadOnlyList<int> stopTokens = StopTokens.Llama2C;
+        if (dto.Format == ManifestFormat.Format)
+        {
+            if (dto.Settings is not null || dto.StopTokens is not null || cd.HeadSize is not null)
+                throw new InvalidDataException($"A {ManifestFormat.Format} manifest has no settings, stop_tokens or head_size.");
+        }
+        else
+        {
+            config = config with { Settings = Need(dto.Settings, "settings").Read() };
+            stopTokens = Need(dto.StopTokens, "stop_tokens");
+            if (config.Heads <= 0 || cd.HeadSize != config.HeadSize)
+                throw new InvalidDataException($"head_size is {cd.HeadSize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "missing"}; only dim / heads is supported.");
+        }
         var tensors = Need(dto.Tensors, "tensors").Select(t => new TensorTiles(Need(t.Name, "tensor name"), ParseKind(Need(t.Kind, "tensor kind")),
             t.Rows, t.Cols, [.. Need(t.Tiles, "tiles").Select(id => ReceiptFile.Digest(Need(id, "tile id"), "tile id"))])).ToArray();
         var manifest = new ModelManifest(Need(dto.Arithmetic, "arithmetic"), ReceiptFile.Digest(Need(dto.ModelSha256, "model_sha256"), "model_sha256"),
             ReceiptFile.Digest(Need(dto.TokenizerSha256, "tokenizer_sha256"), "tokenizer_sha256"),
-            ReceiptFile.Digest(Need(dto.QuantizedSha256, "quantized_sha256"), "quantized_sha256"), config, dto.TileBytes, tensors);
+            ReceiptFile.Digest(Need(dto.QuantizedSha256, "quantized_sha256"), "quantized_sha256"), config, dto.TileBytes, tensors)
+        {
+            StopTokens = stopTokens,
+        };
+        if (ManifestFormat.Name(manifest) != dto.Format) throw new InvalidDataException($"This model's manifest is written as {ManifestFormat.Name(manifest)}, not {dto.Format}.");
 
         string hash;
         try { hash = ManifestFormat.HashHex(manifest); }
@@ -192,6 +230,8 @@ internal sealed record ManifestDto(
     [property: JsonPropertyName("tokenizer_sha256")] string? TokenizerSha256,
     [property: JsonPropertyName("quantized_sha256")] string? QuantizedSha256,
     [property: JsonPropertyName("config")] ConfigDto? Config,
+    [property: JsonPropertyName("settings"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SettingsDto? Settings, // format 2 only
+    [property: JsonPropertyName("stop_tokens"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? StopTokens, // format 2 only
     [property: JsonPropertyName("tile_bytes")] int TileBytes,
     [property: JsonPropertyName("tensors")] TensorDto[]? Tensors,
     [property: JsonPropertyName("manifest_sha256")] string? ManifestSha256,
@@ -205,7 +245,8 @@ internal sealed record ConfigDto(
     [property: JsonPropertyName("kv_heads")] int KvHeads,
     [property: JsonPropertyName("vocab_size")] int VocabSize,
     [property: JsonPropertyName("seq_len")] int SeqLen,
-    [property: JsonPropertyName("shared_classifier")] bool SharedClassifier);
+    [property: JsonPropertyName("shared_classifier")] bool SharedClassifier,
+    [property: JsonPropertyName("head_size"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HeadSize); // format 2 only
 
 internal sealed record TensorDto(
     [property: JsonPropertyName("name")] string? Name,
