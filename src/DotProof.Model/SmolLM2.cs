@@ -12,8 +12,8 @@ public static class SmolLM2
     public const string BaseUrl = $"https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/{Revision}/";
     public const string ConfigFile = "config.json", ModelFile = "model.safetensors", TokenizerFile = "tokenizer.json";
     public const string ModelSha256 = "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1";
-    public const string ConfigSha256 = "";
-    public const string TokenizerSha256 = "";
+    public const string ConfigSha256 = "1d556eab73b69c7f11f64c557a2f9c6f440bd4c6b89bb2584a6b498c92603843";
+    public const string TokenizerSha256 = "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c";
 
     /// <summary>Every file to download, with the SHA-256 it must have.</summary>
     public static IReadOnlyList<(string File, string Sha256)> Files { get; } =
