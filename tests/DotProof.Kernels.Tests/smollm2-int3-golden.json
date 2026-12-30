@@ -2,9 +2,9 @@
   "revision": "93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
   "model_sha256": "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1",
   "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
-  "quantized_sha256": "297e35e63c2413cb7aff8eed30df94ec859be93bcc189b1ef9f8a53016f42e71",
+  "quantized_sha256": "41e95b702df89d390271272472a89b46efe0df31d4eacbd1024d60879f0a96d6",
   "prompt_tokens": "22007 6463 314",
-  "tokens": "260 3075 282 16584 826 827 3401 30 657 314 260 3075 338 8211 260 9244 281 480 21837 1130 260 2388 30 657 314 260 3075 338 8211 260 6783 281 624 8591 1130 260 3103 30 657 314 260 3075 338 8211 260 3103 281 624 8591 1130 260 2388 30 657 314 260 3075 338 8211 260 3103 281 624 8591",
-  "head_sha256": "6201fdd55b8313a1582032bf5db79c5a304c79d2eb387e6a43ffe5360e71ad78",
-  "text": "Gravity is the force of attraction between two objects. It is the force that keeps the planets in their orbits around the sun. It is the force that keeps the moon in its orbit around the earth. It is the force that keeps the earth in its orbit around the sun. It is the force that keeps the earth in its orbit"
+  "tokens": "260 3075 338 26648 3401 2258 971 550 30 198 198 504 3075 282 9354 314 260 3075 338 26648 3401 2258 971 550 30 198 198 504 3075 282 9354 314 260 3075 338 26648 3401 2258 971 550 30 198 198 504 3075 282 9354 314 260 3075 338 26648 3401 2258 971 550 30 198 198 504 3075 282 9354 314",
+  "head_sha256": "47da018c985265a91d93bc92fb700e79c50483a0397b219c182309643d9718dd",
+  "text": "Gravity is the force that pulls objects towards each other.\n\nThe force of gravity is the force that pulls objects towards each other.\n\nThe force of gravity is the force that pulls objects towards each other.\n\nThe force of gravity is the force that pulls objects towards each other.\n\nThe force of gravity is"
 }
