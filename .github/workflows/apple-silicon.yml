@@ -7,8 +7,6 @@ on:
   schedule:
     - cron: "17 4 * * *" # 04:17 UTC
   workflow_dispatch:
-  push:
-    branches: [claude/intel-mac-check]
 
 permissions:
   contents: read
