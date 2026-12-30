@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotProof.Kernels;
@@ -34,11 +36,14 @@ using DotProof.Tools;
 //          lists the token ids to stop at instead; --activations is how many bits each activation is rounded to, by default
 //          16 for a Hugging Face model and 8 for any other)
 //   verify --trust FILE MODEL [--replay full|steps|none] [--at 0,5,-1] [--path P] [--threads N] [--verbose]
-//          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...] RECEIPT...
+//          [--rotations F1,F2,...] [--revocations F1,F2,...] [--links F1,F2,...]
+//          [--timestamps F1,F2,... --blocks FILE [--min-difficulty N]] RECEIPT...
 //          (--replay steps recomputes only the steps listed in --at; -1 is the last step; --rotations resolves
 //          trust from the --trust root through sealed key rotations written by the rotate command,
 //          --revocations removes keys a revocation by that root lists, and --links checks the receipts, in the
-//          order given, are chained by those sealed link files; the activation bits are the receipt's own, and --verbose
+//          order given, are chained by those sealed link files; --timestamps checks that every receipt has one of those
+//          OpenTimestamps proofs, ending in a Bitcoin block whose header is in the --blocks file (lines of a height and the
+//          header in hex, from a source you trust), and says by when it existed; the activation bits are the receipt's own, and --verbose
 //          shows them)
 //   revoke --key FILE --revoke KEYID[,KEYID...] --out FILE [--password-env VAR]
 //          write a revocation, sealed by FILE's key, of the listed key ids (it takes effect for a verifier
@@ -48,6 +53,12 @@ using DotProof.Tools;
 //   rotate --old-key FILE --new-key FILE --out FILE [--password-env VAR]
 //          write a rotation from the old key to the new key, sealed by both (the password, if either key file
 //          is encrypted, is the one in VAR, for both)
+//
+//   stamp [--calendars URL,URL,...] FILE...
+//          ask public OpenTimestamps calendars to timestamp each file, and write FILE.ots next to it (this sends a hash of
+//          the file's hash over the network, and needs nothing else)
+//   upgrade [--calendars URL,URL,...] FILE.ots...
+//          finish each timestamp once it is in a Bitcoin block, some hours after stamp; the exit code is 1 until all are
 //
 // MODEL is --model-dir DIR (stories260K, checked by SHA-256), --model F --tokenizer T (any legacy llama2.c model),
 // --model F --config C --tokenizer T (a Hugging Face Llama: its .safetensors file, config.json and tokenizer.json),
@@ -71,7 +82,7 @@ try
             ["--key", "--out", "--model-dir", "--model", "--config", "--tokenizer", "--prompt", "--tokens", "--steps", "--temperature-q16", "--seed", "--stop-tokens", "--path", "--threads", "--password-env", "--activations"],
             ["--synthetic", "--no-stop-at-bos"]), RecordCommand),
         "verify" => (new CommandSpec(
-            ["--trust", "--model-dir", "--model", "--config", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links"],
+            ["--trust", "--model-dir", "--model", "--config", "--tokenizer", "--replay", "--at", "--path", "--threads", "--rotations", "--revocations", "--links", "--timestamps", "--blocks", "--min-difficulty"],
             ["--synthetic", "--verbose"], Files: true), VerifyCommand),
         "rotate" => (new CommandSpec(
             ["--old-key", "--new-key", "--out", "--password-env"],
@@ -82,7 +93,13 @@ try
         "link" => (new CommandSpec(
             ["--key", "--previous", "--next", "--out", "--password-env"],
             []), LinkCommand),
-        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke, link."),
+        "stamp" => (new CommandSpec(
+            ["--calendars"],
+            [], Files: true), StampCommand),
+        "upgrade" => (new CommandSpec(
+            ["--calendars"],
+            [], Files: true), UpgradeCommand),
+        _ => throw new ArgumentException($"Unknown command {command}. Commands: keygen, record, verify, rotate, revoke, link, stamp, upgrade."),
     };
     options = CommandLine.Parse(command, command.Length == 0 ? args : args[1..], spec);
     return run();
@@ -297,6 +314,51 @@ int LinkCommand()
     return 0;
 }
 
+int StampCommand()
+{
+    if (OperatingSystem.IsBrowser()) throw new ArgumentException("stamp needs the network; run it outside WebAssembly.");
+    if (options.Files.Count == 0) throw new ArgumentException("stamp needs at least one file.");
+    foreach (string file in options.Files)
+        if (File.Exists(file + ".ots")) throw new IOException($"{file}.ots already exists; not overwriting it.");
+    using var calendars = new Calendars(options.List("--calendars"));
+    foreach (string file in options.Files)
+    {
+        byte[] hash = SHA256.HashData(File.ReadAllBytes(file));
+        Console.WriteLine($"{file}: SHA-256 {Convert.ToHexStringLower(hash)}");
+        OtsProof proof = calendars.Stamp(hash, Console.WriteLine);
+        using (var f = new FileStream(file + ".ots", FileMode.CreateNew)) f.Write(proof.ToArray());
+        Console.WriteLine($"Wrote {file}.ots. It proves nothing yet: run upgrade on it in a few hours, and keep {file} exactly as it is.");
+    }
+    return 0;
+}
+
+int UpgradeCommand()
+{
+    if (OperatingSystem.IsBrowser()) throw new ArgumentException("upgrade needs the network; run it outside WebAssembly.");
+    if (options.Files.Count == 0) throw new ArgumentException("upgrade needs at least one .ots file.");
+    using var calendars = new Calendars(options.List("--calendars"));
+    int waiting = 0;
+    foreach (string file in options.Files)
+    {
+        OtsProof proof = OtsProof.Parse(File.ReadAllBytes(file));
+        Console.WriteLine(file);
+        bool wasFinished = proof.Root.Attestations().Any(a => a.Attestation.BitcoinHeight is not null);
+        if (!wasFinished && !calendars.Upgrade(proof, Console.WriteLine)) { waiting++; continue; }
+        if (!wasFinished)
+        {
+            // Read the new proof back before it replaces the old one, and replace it in one step.
+            byte[] bytes = proof.ToArray();
+            OtsProof.Parse(bytes);
+            string part = file + ".part";
+            File.WriteAllBytes(part, bytes);
+            File.Move(part, file, overwrite: true);
+        }
+        IEnumerable<uint> heights = proof.Root.Attestations().Where(a => a.Attestation.BitcoinHeight is not null).Select(a => a.Attestation.BitcoinHeight!.Value).Distinct().Order();
+        Console.WriteLine($"  Finished: Bitcoin block {string.Join(" or ", heights)}. To check it, verify needs that block's header (--blocks).");
+    }
+    return waiting == 0 ? 0 : 1;
+}
+
 int VerifyCommand()
 {
     var trusted = ReceiptFile.ReadPublicKey(File.ReadAllText(options.Value("--trust") ?? throw new ArgumentException("verify needs --trust FILE (the signer's public key).")));
@@ -324,15 +386,26 @@ int VerifyCommand()
 
     string[] files = [.. options.Files];
     if (files.Length == 0) throw new ArgumentException("verify needs at least one receipt file.");
+    string[] stampFiles = options.List("--timestamps");
+    if (stampFiles.Length > 0 != options.Value("--blocks") is not null) throw new ArgumentException("--timestamps and --blocks need each other.");
+    if (stampFiles.Length == 0 && options.Value("--min-difficulty") is not null) throw new ArgumentException("--min-difficulty needs --timestamps.");
+    ulong minDifficulty = options.Value("--min-difficulty") is string d ? ulong.Parse(d) : TimestampVerifier.DefaultMinDifficulty;
+    var stamps = stampFiles.Select(f => (File: f, Proof: OtsProof.Parse(File.ReadAllBytes(f)))).ToList();
+    var blocks = options.Value("--blocks") is string b ? BitcoinHeader.ReadList(File.ReadAllText(b)) : new Dictionary<uint, BitcoinHeader>();
     Console.WriteLine($"Trusting key {trusted.KeyIdHex}; replay {mode.ToString().ToLowerInvariant()} on {PathOption()}");
     int failed = 0;
     var readReceipts = new List<SealedReceipt>();
+    var receiptBytes = new List<byte[]>();
     foreach (string file in files)
     {
         VerifyResult result;
+        // The bytes a timestamp is checked against are the ones the receipt is read from.
+        byte[] bytes = File.ReadAllBytes(file);
+        receiptBytes.Add(bytes);
         try
         {
-            SealedReceipt receipt = ReceiptFile.Read(File.ReadAllText(file));
+            using var text = new StreamReader(new MemoryStream(bytes));
+            SealedReceipt receipt = ReceiptFile.Read(text.ReadToEnd());
             readReceipts.Add(receipt);
             ReceiptModel? model = models.FirstOrDefault(x => x.ModelSha256.AsSpan().SequenceEqual(receipt.Chain.Header.ModelSha256))
                 // Replay in the arithmetic the receipt names. An unknown name is refused by the structure check.
@@ -359,8 +432,45 @@ int VerifyCommand()
         if (options.Has("--verbose") || chainFailed)
             foreach (VerifyCheck c in chain.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
     }
-    Console.WriteLine(failed == 0 && !chainFailed ? $"\nAll {files.Length} receipt(s) verified." : $"\n{failed} of {files.Length} receipt(s) FAILED{(chainFailed ? ", and the receipt chain FAILED" : "")}.");
-    return failed == 0 && !chainFailed ? 0 : 1;
+    int undated = stamps.Count > 0 ? CheckTimestamps(files, receiptBytes, stamps, blocks, minDifficulty) : 0;
+    bool ok = failed == 0 && !chainFailed && undated == 0;
+    Console.WriteLine(ok ? $"\nAll {files.Length} receipt(s) verified."
+        : $"\n{failed} of {files.Length} receipt(s) FAILED{(chainFailed ? ", and the receipt chain FAILED" : "")}{(undated > 0 ? $", and {undated} timestamp check(s) FAILED" : "")}.");
+    return ok ? 0 : 1;
+}
+
+// Checks that every receipt has a timestamp and every timestamp is for one of the receipts. Returns how many aren't so.
+int CheckTimestamps(string[] files, List<byte[]> receipts, List<(string File, OtsProof Proof)> stamps, IReadOnlyDictionary<uint, BitcoinHeader> blocks, ulong minDifficulty)
+{
+    int bad = 0;
+    var used = new HashSet<string>();
+    for (int i = 0; i < files.Length; i++)
+    {
+        byte[] hash = SHA256.HashData(receipts[i]);
+        var mine = stamps.Where(s => s.Proof.FileSha256.AsSpan().SequenceEqual(hash)).ToList();
+        if (mine.Count == 0)
+        {
+            bad++;
+            Console.WriteLine($"FAIL timestamp of {files[i]}: none of the timestamps is for this file, or it was changed or saved again since");
+        }
+        foreach (var (stampFile, proof) in mine)
+        {
+            used.Add(stampFile);
+            TimestampResult t = TimestampVerifier.Verify(receipts[i], proof, blocks, minDifficulty);
+            if (!t.Result.Passed) bad++;
+            Console.WriteLine(t.Result.Passed
+                ? $"PASS timestamp of {files[i]}: it existed by {t.ExistedBy!.Value.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC, give or take two hours (Bitcoin block {t.Height})"
+                : $"FAIL timestamp of {files[i]}: {t.Result.FirstFailure!.Name}: {t.Result.FirstFailure.Detail}");
+            if (options.Has("--verbose"))
+                foreach (VerifyCheck c in t.Result.Checks) Console.WriteLine($"  {(c.Passed ? "ok  " : "FAIL")} {c.Name}: {c.Detail}");
+        }
+    }
+    foreach (var (stampFile, _) in stamps.Where(s => !used.Contains(s.File)))
+    {
+        bad++;
+        Console.WriteLine($"FAIL {stampFile}: it is for none of these receipts");
+    }
+    return bad;
 }
 
 LoadedModel? LoadModel()

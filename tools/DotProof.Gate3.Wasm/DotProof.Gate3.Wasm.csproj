@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <Compile Include="..\DotProof.Gate3\Program.cs" Link="Program.cs" />
+    <Compile Include="..\DotProof.Gate3\Calendars.cs" Link="Calendars.cs" />
   </ItemGroup>
 
   <ItemGroup>
