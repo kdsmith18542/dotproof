@@ -403,6 +403,36 @@ jobs:
           path: receipt-smollm2
           if-no-files-found: error
 
+  speed:
+    name: tmp speed ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models/smollm2-135m
+          key: smollm2-135m-${{ hashFiles('src/DotProof.Model/SmolLM2.cs') }}
+      - run: dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --fetch-only
+      - run: |
+          lscpu | grep -E "Model name|^CPU\(s\)"
+          git worktree add old 50917b34d0d6b9b575796784ad13b347bc5a6507
+          cp -r tmpspeed old/tmpspeed
+          mkdir work
+          dotnet build -c Release -v q tmpspeed
+          dotnet build -c Release -v q old/tmpspeed
+          dotnet tmpspeed/bin/Release/net11.0/tmpspeed.dll new models/smollm2-135m work 64,512,1700
+          dotnet old/tmpspeed/bin/Release/net11.0/tmpspeed.dll old models/smollm2-135m work 64,512,1700
+          dotnet tmpspeed/bin/Release/net11.0/tmpspeed.dll new models/smollm2-135m work 64,512,1700
+
   coverage:
     name: every path ran
     needs: [cross-isa, wasm]
