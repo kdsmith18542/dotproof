@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The DotProof.Contracts NuGet package: writes plans of tool calls in F#, checks them and runs them. It is a package of its
+    own so that DotProof itself doesn't need FSharp.Core. The contracts it writes are plain records from DotProof.Receipts.
+  -->
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>DotProof.Contracts</PackageId>
+    <Description>Typed contracts for AI agents, in F#. Declare what each tool takes, gives, does and may cost, and write a plan that calls them. The plan is checked before it runs: that it can't cost more than its limit or send sensitive data off the machine. Runs give a signed record, with DotProof receipts for the model calls.</Description>
+    <PackageTags>fsharp;llm;agents;tools;contracts;receipt;verification</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Assembly.fs" />
+    <Compile Include="Values.fs" />
+    <Compile Include="Tools.fs" />
+    <Compile Include="Plans.fs" />
+    <Compile Include="Runs.fs" />
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FSharp.Core" Version="$(FSharpCoreVersion)" />
+    <!-- DotProof makes the package depend on the DotProof package. Its libraries are referenced here directly, because DotProof hides them. -->
+    <ProjectReference Include="..\DotProof\DotProof.csproj" />
+    <ProjectReference Include="..\DotProof.Receipts\DotProof.Receipts.csproj" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

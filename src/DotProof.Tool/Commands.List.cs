@@ -166,5 +166,22 @@ internal sealed partial class Commands
                 new("--tile-cache", "BYTES", "with --tiles: keep recently used tiles in memory, up to this size"),
                 Rotations, Revocations, Verbose)],
             ["verify-manifest --trust keys/public-key.json --tiles tiles story.manifest.json"], c => c.VerifyManifest(), Files: true),
+
+        new("check-contract", "Check that a plan of tool calls keeps to its policy, without running it.",
+            "[--verbose] CONTRACT...",
+            [new("Options", Verbose with { Help = "list every step with the tool it calls and how sensitive its result is" })],
+            ["check-contract reply.contract.json"], c => c.CheckContract(),
+            "Prints the most a run can cost, the most sensitive data it can send off the machine, and the contract's hash. "
+            + "Contracts are written with the DotProof.Contracts library for F#.", Files: true),
+
+        new("verify-run", "Check the signed record of a contract's run.",
+            "--trust FILE --contract FILE [--receipts F1,F2,...] [OPTIONS] RUN",
+            [new("Options",
+                new("--trust", "FILE", "public key of the signer of the record and of the receipts"),
+                new("--contract", "FILE", "the contract you expect the run to have kept to"),
+                new("--receipts", "F1,F2,...", "the receipts of the run's model calls, in any order"),
+                Rotations, Revocations, Verbose)],
+            ["verify-run --trust keys/public-key.json --contract reply.contract.json --receipts draft.receipt.json reply.run.json"], c => c.VerifyRun(),
+            "Doesn't run the model: use verify on the same receipts for that. For other tools, the record is the signer's word.", Files: true),
     ];
 }

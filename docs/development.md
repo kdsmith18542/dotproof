@@ -8,6 +8,7 @@
 | `src/DotProof.Model` | model loading, tokenizers, generation, tiles and the planner |
 | `src/DotProof.Receipts` | receipts, manifests, keys, verification and timestamps |
 | `src/DotProof` | the DotProof package, which holds the three libraries above |
+| `src/DotProof.Contracts` | the DotProof.Contracts package, the F# library for [contracts](contracts.md) |
 | `src/DotProof.Tool` | the DotProof.Tool package, the [`dotproof` command](command-line.md) |
 | `tools` | the [conformance runners](#conformance-runners) and their WebAssembly builds |
 | `tests` | unit tests, golden files and the package tests |
@@ -160,7 +161,7 @@ Add `-p:RunAOTCompilation=true` to `dotnet publish` to compile ahead of time. Th
 - the same tests and conformance runners on x64 and Arm64 Linux with .NET 10
 - a check that receipts and manifests made on each machine verify on others, and between .NET 10 and .NET 11
 - SmolLM2-135M on x64 and Arm64 Linux with .NET 11, and on Arm64 Linux with .NET 10
-- the contents of both packages, and a receipt recorded and verified with only the DotProof package installed, on both versions
+- the contents of the packages, and a receipt recorded and verified with only the DotProof package installed, on both versions
 - the installed `dotproof` tool on x64 Linux, Arm64 Linux, Intel macOS and Windows with .NET 11, and on x64 and Arm64 Linux with .NET 10; it verifies the runners' receipts from every machine, and the runners verify its receipts
 
 AVX-VNNI and AVX-512 VNNI depend on which CPU a runner gets, so CI warns when neither x64 machine has them. `.github/workflows/apple-silicon.yml` runs the tests and conformance runners on Apple silicon every night.
@@ -170,9 +171,10 @@ AVX-VNNI and AVX-512 VNNI depend on which CPU a runner gets, so CI warns when ne
 | Package | Project | Contents |
 | --- | --- | --- |
 | DotProof | `src/DotProof` | the three libraries |
+| DotProof.Contracts | `src/DotProof.Contracts` | the F# library for contracts; depends on DotProof |
 | DotProof.Tool | `src/DotProof.Tool` | the `dotproof` command |
 
-Both are built for .NET 10 and .NET 11, or for one version when `DotProofTfm` is set. The version is set in `Directory.Build.props`.
+All are built for .NET 10 and .NET 11, or for one version when `DotProofTfm` is set. The version is set in `Directory.Build.props`.
 
 ```sh
 dotnet pack -c Release -o artifacts/packages

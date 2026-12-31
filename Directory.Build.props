@@ -13,6 +13,8 @@
     <LangVersion>latest</LangVersion>
     <!-- Used by both DotProof.Receipts and the DotProof package, which must ask for the same version. -->
     <BouncyCastleVersion>2.7.0</BouncyCastleVersion>
+    <!-- The version that comes with the .NET 10 SDK, so projects built with either SDK can use DotProof.Contracts. -->
+    <FSharpCoreVersion>10.1.300</FSharpCoreVersion>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -26,7 +28,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <!-- Symbols and source links go inside each library, so a debugger can fetch the exact source from GitHub. -->
     <DebugType>embedded</DebugType>
-    <!-- Nothing is a package unless its project says so; only src/DotProof and src/DotProof.Tool do. -->
+    <!-- Nothing is a package unless its project says so; only src/DotProof, src/DotProof.Contracts and src/DotProof.Tool do. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>

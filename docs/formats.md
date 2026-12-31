@@ -40,6 +40,8 @@ A run or model fits exactly one version, and a file that claims another is rejec
 | `dotproof-key-rotation/1` | [key rotation](keys.md#key-rotation) |
 | `dotproof-key-revocations/1` | [revocation list](keys.md#revocation) |
 | `dotproof-receipt-link/1` | [receipt link](receipts.md#links) |
+| `dotproof-contract/1` | [contract](contracts.md) |
+| `dotproof-contract-run/1` | [record of a contract's run](contracts.md#verifying-a-run) |
 
 ## Record hashes
 
@@ -69,8 +71,25 @@ A seal signs a tag, the signer's key id and the hash of the statement, with both
 | Rotation | `dotproof/rotation/1/seal` | `dotproof-rotation/1` |
 | Revocation | `dotproof/revocation/1/seal` | `dotproof-revocation/1` |
 | Link | `dotproof/receipt-link/1/seal` | `dotproof-receipt-link/1` |
+| Contract run | `dotproof/contract-run/1/seal` | `dotproof-contract-run/1` |
 
 Version 2 receipts and manifests use the same seal tags and contexts, because the hash they sign already differs.
+
+## Contracts and runs
+
+These use the encoding under [Record hashes](#record-hashes). Types are numbered `text` 0, `integer` 1, `boolean` 2, `tokens` 3. Sensitivities are numbered `public` 0, `internal` 1, `personal` 2, `secret` 3. Effects are the sum of `read` 1, `write` 2, `send` 4, `declassify` 8. Each of these is one byte, amounts are 64-bit, and counts and limits are 32-bit.
+
+| Hash | Tag | Contents |
+| --- | --- | --- |
+| Value | `dotproof/contract/1/value` | type; the written form in UTF-8 |
+| Tool | `dotproof/contract/1/tool` | name; parameters (name, type); result's type and sensitivity; effects; cost limit; call limit; 0, or 1 with the model's hash and token limit |
+| Contract | `dotproof/contract/1/body` | name; policy (cost limit, most sensitive data sent, effects); tool hashes; inputs (name, type, sensitivity); steps (id, tool, arguments) |
+| Run | `dotproof/contract-run/1/body` | contract hash; input hashes; calls (step, result's hash, cost, and 0, or 1 with the receipt's head) |
+
+- An argument is the parameter's name, then 0 with a constant's type and written form, 1 with an input's name, or 2 with a step's id.
+- A value's written form is the text itself, a decimal number, `true` or `false`, or token ids separated by single spaces.
+- Names are 1 to 64 of `a-z`, `0-9`, dot, hyphen and underscore.
+- A contract has at most 256 tools, 256 inputs and 1024 steps, and a tool has at most 16 parameters. Amounts go up to a billion dollars.
 
 ## Encrypted signing keys
 

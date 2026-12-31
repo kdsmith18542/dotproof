@@ -18,6 +18,8 @@ dotproof COMMAND [options]
 | [`tiles`](#tiles) | split a model into tiles and sign a manifest |
 | [`plan`](#plan) | show what a run from tiles needs |
 | [`verify-manifest`](#verify-manifest) | check a manifest and its tiles |
+| [`check-contract`](#check-contract) | check a plan of tool calls against its policy |
+| [`verify-run`](#verify-run) | check the signed record of a contract's run |
 
 `dotproof --help` lists the commands, `dotproof COMMAND --help` a command's options, and `dotproof --version` shows the version.
 
@@ -232,3 +234,30 @@ dotproof verify-manifest --trust keys/public-key.json --tiles tiles story.manife
 ```
 
 It also takes `--tile-cache`, `--rotations`, `--revocations` and `--verbose`.
+
+## check-contract
+
+Checks that a [contract](contracts.md) keeps to its own policy, and shows the most a run can cost and send. It exits with code 1 if the contract doesn't.
+
+```sh
+dotproof check-contract reply.contract.json
+```
+
+`--verbose` also lists each step, the tool it calls and how sensitive its result is.
+
+## verify-run
+
+Checks the signed record of a contract's run. See [Verifying a run](contracts.md#verifying-a-run).
+
+```sh
+dotproof verify-run --trust keys/public-key.json --contract reply.contract.json \
+  --receipts draft.receipt.json reply.run.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--trust FILE` | the public key that must have signed the record and the receipts |
+| `--contract FILE` | the contract you expect |
+| `--receipts F1,F2` | the receipts of the run's model calls, in any order; each must belong to a call |
+
+It also takes `--rotations`, `--revocations` and `--verbose`. It runs no model, so check the receipts with [`verify`](#verify) too.

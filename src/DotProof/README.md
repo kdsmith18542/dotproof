@@ -37,7 +37,7 @@ A real verifier gets the signer's public key separately, and trusts only that ke
 | --- | --- |
 | `DotProof.Kernels` | integer matrix multiply, attention, softmax and the other operations, with fast paths for x64 and Arm64 |
 | `DotProof.Model` | loads llama2.c and Hugging Face Llama weights, runs them, and plans memory use |
-| `DotProof.Receipts` | records, signs and verifies receipts, model manifests, key rotations and revocations |
+| `DotProof.Receipts` | records, signs and verifies receipts, model manifests, key rotations and revocations; checks contracts and their runs |
 
 Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519, and both signatures must be valid.
 
