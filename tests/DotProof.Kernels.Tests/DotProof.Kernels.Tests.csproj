@@ -34,8 +34,8 @@
     <None Include="gate3-fixture.receipt.json.ots" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate3-fixture.blocks.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="gate4-golden.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="byte-level-tokenizer.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="byte-level-cases.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="*-tokenizer.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="*-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

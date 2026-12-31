@@ -74,7 +74,7 @@ To use DotProof from C#, see the [library example](src/DotProof/README.md#record
 | [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) | `stories260K.bin` and `tok512.bin` | 260K parameters; used in the examples |
 | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | `model.safetensors`, `config.json` and `tokenizer.json` | 135M parameters, general purpose |
 | Other llama2.c models | a legacy (version 0) float32 checkpoint and its tokenizer | |
-| Other Hugging Face Llama models | `.safetensors` weights in one or several files, `config.json` and `tokenizer.json` | the tokenizer must be of the same kind as SmolLM2's |
+| Other Hugging Face Llama models | `.safetensors` weights in one or several files, `config.json` and `tokenizer.json` | the tokenizer must be [a supported kind](docs/models.md#hugging-face-tokenizers), such as Llama 2's or Llama 3's |
 
 See [Models](docs/models.md) for the details, and [Accuracy and speed](docs/performance.md) for measurements.
 
@@ -92,7 +92,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 ## Limitations
 
 - Models must be Llama-type.
-- Of the Hugging Face tokenizers, only SmolLM2's kind is supported.
+- Three kinds of Hugging Face tokenizer are supported: SmolLM2's, Llama 2's and Llama 3's. Scaled rotary embeddings, which Llama 3.1 and later use, aren't.
 - Hugging Face models can't be split into tiles through the command line.
 - Tiles are read from a local directory or from memory. There is no network store.
 - Revocation lists are files you pass to the verifier. DotProof doesn't fetch or expire them.

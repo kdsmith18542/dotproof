@@ -24,7 +24,7 @@ public static class SmolLM2
     public const int Steps = 64;
 
     /// <summary>The model, ready to run. <paramref name="Weights"/> is the open file, for a <see cref="FloatReference"/>.</summary>
-    public sealed record Loaded(HuggingFaceLlama Llama, QuantizedModel Model, ByteLevelTokenizer Tokenizer, SafetensorsFile Weights) : IDisposable
+    public sealed record Loaded(HuggingFaceLlama Llama, QuantizedModel Model, HuggingFaceTokenizer Tokenizer, SafetensorsFile Weights) : IDisposable
     {
         public void Dispose() => Weights.Dispose();
     }
@@ -34,7 +34,7 @@ public static class SmolLM2
     public static Loaded Load(string dir, int activationBits = HuggingFaceLlama.DefaultActivationBits)
     {
         HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(Gate2.ReadPinned(Path.Combine(dir, ConfigFile), ConfigSha256), activationBits);
-        var tokenizer = ByteLevelTokenizer.Parse(Gate2.ReadPinned(Path.Combine(dir, TokenizerFile), TokenizerSha256), llama.Config.VocabSize);
+        var tokenizer = HuggingFaceTokenizer.Parse(Gate2.ReadPinned(Path.Combine(dir, TokenizerFile), TokenizerSha256), llama.Config.VocabSize);
         SafetensorsFile file = SafetensorsFile.Open(Path.Combine(dir, ModelFile));
         try
         {
