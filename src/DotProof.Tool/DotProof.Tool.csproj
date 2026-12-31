@@ -15,7 +15,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>dotproof</ToolCommandName>
     <PackageId>DotProof.Tool</PackageId>
-    <Description>The dotproof command: runs small Llama-type language models with bit-exact integer arithmetic, and records and checks signed receipts of what they produced. Anyone can check a receipt by running the model again. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
+    <Description>The dotproof command: runs small Llama-type and Qwen3 language models with bit-exact integer arithmetic, and records and checks signed receipts of what they produced. Anyone can check a receipt by running the model again. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
     <PackageTags>llm;inference;deterministic;reproducible;receipt;verification;post-quantum;ml-dsa;cli</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
