@@ -1,0 +1,77 @@
+# File and hash formats
+
+This page lists DotProof's formats and the rules that decide which version applies.
+
+## Arithmetic versions
+
+The arithmetic's name is part of the model hash, and of every receipt and manifest.
+
+| Name | Meaning |
+| --- | --- |
+| `dotproof-int/1` | 8-bit activations with llama2.c's [settings](models.md#model-settings) |
+| `dotproof-int/2` | 8-bit activations with any other settings |
+| `dotproof-int/3` | 16-bit activations with any settings |
+
+`dotproof-int/1` and `dotproof-int/2` use the same arithmetic. The second name says that the settings are listed.
+
+## Receipt and manifest versions
+
+| Format | Used when |
+| --- | --- |
+| `dotproof-receipt/1` | the arithmetic is `dotproof-int/1` and the run stops at BOS or at no token |
+| `dotproof-receipt/2` | any other run; the header lists the settings and the stop tokens |
+| `dotproof-manifest/1` | the arithmetic is `dotproof-int/1` and the model stops at BOS |
+| `dotproof-manifest/2` | any other model; adds the settings, the head size and the stop tokens |
+
+A run or model fits exactly one version, and a file that claims another is rejected.
+
+- Stop tokens are listed in ascending order without repeats. The list can be empty.
+- `dotproof-receipt/1` gives `bos` as the stop reason, and `dotproof-receipt/2` gives `stop_token`.
+- The head size must be dim / heads, and `qk_norm` must be false. Other values are reserved.
+- Activation bits aren't listed, because the arithmetic's name determines them.
+
+## Other files
+
+| Format | File |
+| --- | --- |
+| `dotproof-public-key/1` | public key |
+| `dotproof-signing-key/1` | signing key, plain text |
+| `dotproof-signing-key-encrypted/1` | [encrypted signing key](keys.md#encrypted-signing-keys) |
+| `dotproof-key-rotation/1` | [key rotation](keys.md#key-rotation) |
+| `dotproof-key-revocations/1` | [revocation list](keys.md#revocation) |
+| `dotproof-receipt-link/1` | [receipt link](receipts.md#links) |
+
+## Record hashes
+
+Every record hash is SHA-256 over a binary encoding. The encoding starts with a tag that names the record and its version, such as `dotproof/receipt/1/step`. Integers are little-endian, tags, names, byte strings and lists have a 32-bit length in front, and SHA-256 digests are written as their 32 bytes.
+
+A step's logits are hashed as little-endian int32 values in Q16.16, one per vocabulary entry.
+
+## Model hash
+
+The model hash is SHA-256 over these parts in order, all little-endian:
+
+1. For `dotproof-int/2` and `/3` only: the arithmetic's name in ASCII.
+2. Eight int32: dim, hidden dim, layers, heads, key/value heads, vocabulary size, context length, and 1 if the classifier shares the embedding, otherwise 0.
+3. For `dotproof-int/2` and `/3` only: the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0) as int32, then ε in Q32.32 as int64.
+4. The tensors: `embedding`; then for each layer `attention_norm`, `wq`, `wk`, `wv`, `wo`, `ffn_norm`, `w1`, `w2`, `w3`; then `final_norm` and `classifier`. A matrix is its int8 values followed by its int64 row scales. A norm is its int32 gains.
+
+The tiles hold the same tensor bytes in the same order, so the hash can be recomputed from the tiles alone. Stop tokens aren't part of the model hash.
+
+## Seals
+
+A seal signs a tag, the signer's key id and the hash of the statement, with both ML-DSA-65 and Ed25519. ML-DSA-65 uses hedged signing. Each kind of statement has its own tag and ML-DSA context, so a seal for one can't be used for another.
+
+| Statement | Tag | ML-DSA context |
+| --- | --- | --- |
+| Receipt | `dotproof/receipt/1/seal` | `dotproof-receipt/1` |
+| Manifest | `dotproof/manifest/1/seal` | `dotproof-manifest/1` |
+| Rotation | `dotproof/rotation/1/seal` | `dotproof-rotation/1` |
+| Revocation | `dotproof/revocation/1/seal` | `dotproof-revocation/1` |
+| Link | `dotproof/receipt-link/1/seal` | `dotproof-receipt-link/1` |
+
+Version 2 receipts and manifests use the same seal tags and contexts, because the hash they sign already differs.
+
+## Encrypted signing keys
+
+The file holds the KDF name, the salt, the iteration count, the nonce, the ciphertext, the tag and the key id. The key id is also the AES-GCM associated data. Iteration counts above 5,000,000 are refused.

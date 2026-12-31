@@ -1,0 +1,68 @@
+# Models
+
+DotProof runs Llama-type models. It reads float weights, rounds them to int8 when it loads them, and runs the result with [integer arithmetic](arithmetic.md) only.
+
+## llama2.c models
+
+The checkpoint must be in llama2.c's legacy format (version 0, float32), with a matching llama2.c tokenizer file. Versioned llama2.c exports are refused.
+
+The format doesn't record the rotary base, the RoPE pair layout or the RMSNorm ε, so the runners use llama2.c's own values. In the library, pass others with `QuantizedModel.FromCheckpoint(checkpoint, settings)`.
+
+[stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) is the example model: a 260K-parameter Llama 2 trained on TinyStories, with 5 layers, a 512-token vocabulary and a 512-token context. It is MIT licensed. `DotProof.Gate2` downloads it and checks it by SHA-256.
+
+## Hugging Face Llama models
+
+A model needs three files: the weights in one `.safetensors` file (BF16 or F32), `config.json` and `tokenizer.json`.
+
+```csharp
+HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes("config.json"));
+using SafetensorsFile file = SafetensorsFile.Open("model.safetensors");
+QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);
+```
+
+`ReceiptModel.FromHuggingFace` builds the same model for recording and verifying receipts.
+
+- **Memory.** Weights are read about a megabyte at a time, so the file can be larger than memory. The int8 model must fit in memory.
+- **Supported configurations.** DotProof refuses a config that asks for something it doesn't compute: a model type other than `llama`, an activation other than SiLU, biases, scaled rotary embeddings, a head size other than dim / heads, or quantized weights.
+- **Tensors.** The file must hold exactly the tensors the config describes. Stored `rotary_emb.inv_freq` tensors are ignored.
+- **File checks.** The header must be strict JSON of at most 100 MB without repeated names. Each tensor's size must match its shape, and the tensors must cover the rest of the file with no gap or overlap. NaN and infinity are refused.
+
+The same weights and settings give the same integer model, and the same hash, whichever file format they come from.
+
+### SmolLM2-135M
+
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a 135M-parameter general-purpose Llama with 30 layers and a 49,152-token vocabulary, under Apache 2.0. `DotProof.SmolLM2` downloads its files (270 MB) from a pinned revision and checks them by SHA-256. See [Accuracy and speed](performance.md) for measurements.
+
+## Hugging Face tokenizer
+
+`ByteLevelTokenizer` reads SmolLM2's `tokenizer.json` and gives the same token ids as Hugging Face's tokenizers library.
+
+```csharp
+ByteLevelTokenizer tokenizer = ByteLevelTokenizer.Parse(File.ReadAllBytes("tokenizer.json"), llama.Config.VocabSize);
+int[] prompt = tokenizer.Encode("Gravity is");   // no start token is added
+string text = tokenizer.Decode(prompt);          // special tokens are left out by default
+```
+
+- **Special tokens in text.** A special token written in the text becomes its own id, as in Hugging Face's library. Take care with text from people you don't trust.
+- **Characters without a token.** SmolLM2's vocabulary has no token for six control characters (U+0004, U+0006, U+0013, U+0014, U+0016 and U+001D) or for anything in Unicode planes 4 to 11. DotProof refuses text that contains them. Hugging Face's library drops them silently.
+- **Unicode version.** On .NET 11, characters are classified as in tokenizers 0.22.1. Other versions of that library can differ on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
+- **Other tokenizers.** DotProof refuses a file that asks for anything else, such as a normalizer, another way of splitting, dropout or an unknown token.
+
+With SmolLM2's own `tokenizer.json`, both libraries gave the same ids on a comparison of 38,843 texts (about a million tokens).
+
+## Model settings
+
+These settings change a model's results without appearing in its tensors, so DotProof includes them in the [model hash](formats.md#model-hash), manifests and receipts.
+
+| Setting | llama2.c models | SmolLM2-135M |
+| --- | --- | --- |
+| Rotary base | 10000 | 100000 |
+| RoPE pair layout | interleaved | half |
+| RMSNorm ε | 42950 / 2^32 (1e-5) | 42950 / 2^32 (1e-5) |
+| Activation bits | 8 | 16 |
+
+Hugging Face models always use the half layout. Their base and ε come from `config.json`. Activation bits are a DotProof choice that you can change with `--activations`, `HuggingFaceLlama.ParseConfig` or `QuantizedModel.WithActivationBits`. See [Activation rounding](arithmetic.md#activation-rounding).
+
+## Stop tokens
+
+A run ends when the model produces a stop token, reaches the token limit or fills the context. llama2.c models stop at token 1 (BOS). Hugging Face models stop at the `eos_token_id` values in `config.json`, which is token 0 for SmolLM2-135M. `record` takes `--stop-tokens 0,2` to use others.
