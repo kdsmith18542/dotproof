@@ -210,11 +210,72 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Fails(1, "none of the timestamps is for this file", $"verify {Trust} --replay none {stamps} @file.receipt.json");
     }
 
+    /// <summary>Each command that writes a file, without the file.</summary>
+    public static TheoryData<string> Writers => new(
+        "rotate --old-key @keys/signing-key.json --new-key @other/signing-key.json --out ",
+        $"revoke --key @keys/signing-key.json --revoke {new string('a', 64)} --out ",
+        "link --key @keys/signing-key.json --previous @file.receipt.json --next @tiled.receipt.json --out ",
+        $"record --key @keys/signing-key.json {Files} --tokens 1,5 --steps 2 --out ",
+        $"record --key @keys/signing-key.json {Tiles} --tokens 1,5 --steps 2 --out ",
+        "tiles --out @again --synthetic --tile-bytes 1024 --key @keys/signing-key.json --manifest ");
+
+    [Theory]
+    [MemberData(nameof(Writers))]
+    public void An_existing_file_is_overwritten_only_with_force(string command)
+    {
+        string dir = Directory.CreateDirectory(_w.In(Path.GetRandomFileName())).FullName, file = Path.Combine(dir, "x.json");
+        command = command.Replace("@again", Path.Combine(dir, "tiles"));
+        _w.Ok(command + file);
+        File.WriteAllText(file, "old");
+        string[] before = Directory.GetFileSystemEntries(dir, "*", SearchOption.AllDirectories);
+
+        Fails(2, $"{file} already exists; add --force to overwrite it.", command + file);
+        // It is refused before anything is read or written: the keys named here don't exist.
+        Fails(2, "already exists", command.Replace("signing-key.json", "missing.json").Replace(Path.Combine(dir, "tiles"), Path.Combine(dir, "never")) + file);
+        Assert.Equal("old", File.ReadAllText(file));
+        Assert.Equal(before.Order(), Directory.GetFileSystemEntries(dir, "*", SearchOption.AllDirectories).Order());
+
+        _w.Ok($"{command}{file} --force");
+        Assert.Contains("\"format\"", File.ReadAllText(file));
+        Assert.Equal(before.Order(), Directory.GetFileSystemEntries(dir, "*", SearchOption.AllDirectories).Order()); // no .part file is left
+        _w.Ok($"{command}{Path.Combine(dir, "y.json")} --force"); // nothing to overwrite
+        Fails(2, "is a directory", $"{command}{dir} --force");
+    }
+
+    [Fact]
+    public void Force_keeps_a_symbolic_link_and_the_files_permissions()
+    {
+        if (OperatingSystem.IsWindows()) return; // links need a privilege there
+        const string rotate = "rotate --old-key @keys/signing-key.json --new-key @other/signing-key.json --out ";
+        string file = _w.In("private.json"), link = _w.In("to-private.json"), dangling = _w.In("to-nothing.json");
+        File.WriteAllText(file, "old");
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.CreateSymbolicLink(link, file);
+        File.CreateSymbolicLink(dangling, _w.In("nothing.json"));
+        Fails(2, "already exists", rotate + link);
+        Fails(2, "already exists", rotate + dangling);
+        Assert.Equal("old", File.ReadAllText(file));
+        _w.Ok($"{rotate}{link} --force");
+        Assert.Equal(file, new FileInfo(link).LinkTarget);
+        Assert.Contains("\"format\"", File.ReadAllText(file));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
+        _w.Ok($"{rotate}{dangling} --force");
+        Assert.True(File.Exists(_w.In("nothing.json")));
+    }
+
+    [Fact]
+    public void A_directory_of_tiles_can_be_used_again()
+    {
+        _w.Ok("tiles --out @reused --synthetic --tile-bytes 1024");
+        _w.Ok("tiles --out @reused --synthetic --tile-bytes 1024 --key @keys/signing-key.json --manifest @reused.json");
+        _w.Ok("verify-manifest --trust @keys/public-key.json --tiles @reused @reused.json");
+    }
+
     [Fact]
     public void An_encrypted_key_needs_its_password()
     {
         const string variable = "DOTPROOF_TOOL_TEST_PASSWORD";
-        string record = $"record --key @locked/signing-key.json {Files} --tokens 1 --steps 1 --out @locked.receipt.json";
+        string record = $"record --key @locked/signing-key.json {Files} --tokens 1 --steps 1 --out @locked.receipt.json --force";
         Environment.SetEnvironmentVariable(variable, "correct horse");
         _w.Ok($"keygen --out @locked --password-env {variable}");
         _w.Ok($"{record} --password-env {variable}");
@@ -263,6 +324,11 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     [InlineData("--manifest needs --key", "tiles --out @t2 --synthetic --manifest @m2.json")]
     [InlineData("--key needs --manifest", "tiles --out @t2 --synthetic --key @keys/signing-key.json")]
     [InlineData("Unknown option --config for tiles", "tiles --out @t2 --model @model.safetensors --config @config.json --tokenizer @tokenizer.json")]
+    [InlineData("--force needs --manifest", "tiles --out @t2 --synthetic --force")]
+    [InlineData("Unknown option --force for keygen", "keygen --out @keys --force")]
+    [InlineData("Unknown option --force for stamp", "stamp --force @file.receipt.json")]
+    [InlineData("Unknown option --force for upgrade", "upgrade --force @file.receipt.json")]
+    [InlineData("Unknown option --force for verify", "verify " + Trust + " --replay none --force @file.receipt.json")]
     [InlineData("--tile-cache needs --tiles", "verify-manifest " + Trust + " --tile-cache 1m @manifest.json")]
     [InlineData("--tokens and --prompt-tokens can't be used together", "plan --manifest @manifest.json --memory 1g --tokens 1 --prompt-tokens 2")]
     // Values that make no sense.

@@ -26,6 +26,7 @@ dotproof COMMAND [options]
 - `BYTES` is a number with an optional `k`, `m` or `g` suffix (powers of 1024).
 - Lists such as `F1,F2` are separated by commas without spaces.
 - `--path` picks a CPU path by name: `Scalar`, `Avx2`, `AvxVnni`, `Avx512Vnni`, `AdvSimd` or `ArmDot`. By default `dotproof` picks a vector path when the machine has one. Every path gives the same result.
+- `record`, `rotate`, `revoke`, `link` and `tiles` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
 - `--threads` defaults to 1. The thread count never changes a result.
 
 ### Exit codes
@@ -34,7 +35,7 @@ dotproof COMMAND [options]
 | --- | --- |
 | 0 | success |
 | 1 | a check failed, a run doesn't fit its budget, or a timestamp isn't finished |
-| 2 | the command couldn't run: a wrong option or value, or a file that can't be read |
+| 2 | the command couldn't run: a wrong option or value, a file that can't be read, or an output file that already exists |
 
 An option that is unknown, repeated or without its value gives code 2. So does one that would have no effect, such as `--memory` without `--manifest`.
 
@@ -89,12 +90,13 @@ dotproof record --key keys/signing-key.json \
 
 # From tiles, within a memory budget
 dotproof record --key keys/signing-key.json --manifest story.manifest.json --tiles tiles --memory 200k \
-  --tokenizer models/tok512.bin --prompt "Once upon a time" --steps 48 --out story.receipt.json
+  --tokenizer models/tok512.bin --prompt "Once upon a time" --steps 48 --out tiled.receipt.json
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `--key FILE`, `--out FILE` | the signing key and the receipt to write |
+| `--force` | overwrite the receipt if it already exists |
 | `--prompt TEXT` or `--tokens "1 2 3"` | the prompt, as text or as token ids; with `--manifest`, text also needs `--tokenizer FILE` |
 | `--steps N` | the most tokens to generate (default: 256) |
 | `--temperature-q16 N` | sampling temperature times 65536 (default: 0, greedy) |
@@ -157,7 +159,7 @@ If both key files are encrypted, they must use the same password.
 
 ## revoke
 
-Writes a list of revoked key ids, signed by the key that issues it. `keygen` and `record` print key ids.
+Writes a list of revoked key ids, signed by the key that issues it. The new list doesn't include the ids of an earlier one, so give each list its own file. `keygen` and `record` print key ids.
 
 ```sh
 dotproof revoke --key keys/signing-key.json --revoke <key-id> --out revocation.json
@@ -198,6 +200,7 @@ dotproof tiles --model-dir models --tile-bytes 4096 \
 | `--out DIR` | where to write the tiles |
 | `--tile-bytes N` | the largest tile, in bytes, from 64 to 67108864 (default: 262144) |
 | `--key FILE`, `--manifest FILE` | the signing key and the manifest to write |
+| `--force` | overwrite the manifest if it already exists; a directory of tiles can be used again without it |
 | `--activations 8\|16` | the activation rounding the manifest fixes for every run (default: 8) |
 
 ## plan

@@ -10,6 +10,7 @@ internal sealed partial class Commands
     private static readonly Option Tokens = new("--tokens", "\"1 2 3\"", "prompt as token ids");
     private static readonly Option Rotations = new("--rotations", "F1,F2,...", "key rotations that extend trust from the --trust key");
     private static readonly Option Revocations = new("--revocations", "F1,F2,...", "revocation lists from the --trust key");
+    private static readonly Option Force = new("--force", null, "overwrite the --out file if it already exists");
     private static readonly Option Calendar = new("--calendars", "URL,URL,...", "OpenTimestamps calendars to use instead of the usual public ones");
 
     private static readonly Option[] Files260K =
@@ -46,6 +47,7 @@ internal sealed partial class Commands
                 new("--out", "FILE", "receipt to write"),
                 new("--prompt", "TEXT", "prompt as text"),
                 Tokens),
+             new("Output", Force),
              new("MODEL, one of --model-dir, --model, --synthetic or --manifest", [.. Files260K, Config, Synthetic]),
              FromTiles,
              new("Generation", Steps,
@@ -60,7 +62,7 @@ internal sealed partial class Commands
                 Rotations with { Help = "with --manifest: key rotations that extend trust from that key" },
                 Revocations with { Help = "with --manifest: revocation lists from that key" })],
             ["record --key keys/signing-key.json --model-dir models --prompt \"Once upon a time\" --out story.receipt.json",
-             "record --key keys/signing-key.json --manifest story.manifest.json --tiles tiles --memory 200k --tokenizer models/tok512.bin --prompt \"Once upon a time\" --steps 48 --out story.receipt.json"],
+             "record --key keys/signing-key.json --manifest story.manifest.json --tiles tiles --memory 200k --tokenizer models/tok512.bin --prompt \"Once upon a time\" --steps 48 --out tiled.receipt.json"],
             c => c.Record(),
             "With --manifest, --prompt also needs --tokenizer."),
 
@@ -88,32 +90,32 @@ internal sealed partial class Commands
             "Exits with code 1 if any check fails. With --manifest, the manifest must be signed by a trusted key too.", Files: true),
 
         new("rotate", "Hand trust from one signing key to another.",
-            "--old-key FILE --new-key FILE --out FILE [--password-env VAR]",
+            "--old-key FILE --new-key FILE --out FILE [--password-env VAR] [--force]",
             [new("Options",
                 new("--old-key", "FILE", "signing key that verifiers already trust"),
                 new("--new-key", "FILE", "signing key to hand trust to"),
                 new("--out", "FILE", "rotation to write; verifiers pass it with --rotations"),
-                PasswordEnv)],
+                PasswordEnv, Force)],
             ["rotate --old-key keys/signing-key.json --new-key newkeys/signing-key.json --out rotation.json"], c => c.Rotate(),
             "Both keys sign the rotation. If both files are encrypted, they must use the same password."),
 
         new("revoke", "Write a signed list of keys that must no longer be trusted.",
-            "--key FILE --revoke KEYID[,KEYID...] --out FILE [--password-env VAR]",
+            "--key FILE --revoke KEYID[,KEYID...] --out FILE [OPTIONS]",
             [new("Options",
                 new("--key", "FILE", "signing key of the issuer, which verifiers must have as their --trust key"),
                 new("--revoke", "KEYID,...", "key ids to revoke, as keygen printed them"),
                 new("--out", "FILE", "revocation list to write; verifiers pass it with --revocations"),
-                PasswordEnv)],
+                PasswordEnv, Force)],
             ["revoke --key keys/signing-key.json --revoke KEYID --out revocation.json"], c => c.Revoke()),
 
         new("link", "State that one receipt follows another.",
-            "--key FILE --previous RECEIPT --next RECEIPT --out FILE [--password-env VAR]",
+            "--key FILE --previous RECEIPT --next RECEIPT --out FILE [OPTIONS]",
             [new("Options",
                 new("--key", "FILE", "signing key"),
                 new("--previous", "RECEIPT", "earlier receipt"),
                 new("--next", "RECEIPT", "later receipt"),
                 new("--out", "FILE", "link to write; verifiers pass it with --links"),
-                PasswordEnv)],
+                PasswordEnv, Force)],
             ["link --key keys/signing-key.json --previous first.receipt.json --next second.receipt.json --out link.json"], c => c.Link()),
 
         new("stamp", "Start a timestamp for a file, using public OpenTimestamps calendars.",
@@ -134,6 +136,7 @@ internal sealed partial class Commands
                 new("--out", "DIR", "where to write the tiles"),
                 new("--key", "FILE", "signing key for the manifest"),
                 new("--manifest", "FILE", "signed manifest to write; record and verify need it"),
+                Force with { Help = "overwrite the --manifest file if it already exists; tiles need no --force" },
                 PasswordEnv,
                 new("--tile-bytes", "N", "largest tile in bytes (default: 262144)"),
                 new("--activations", "8|16", "activation bits the manifest fixes for every run (default: 8)")),
