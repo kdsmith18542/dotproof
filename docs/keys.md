@@ -5,7 +5,7 @@ A signing key is a pair of private keys, ML-DSA-65 and Ed25519, that are always 
 `keygen` writes two files:
 
 ```sh
-dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys
+dotproof keygen --out keys
 ```
 
 - `signing-key.json` is private. It is plain text unless you encrypt it. On Linux and macOS, `keygen` makes it readable only by you. On Windows it gets the folder's default permissions.
@@ -17,8 +17,8 @@ Pass `--password-env` to encrypt the signing key. It names an environment variab
 
 ```sh
 export DOTPROOF_SIGNING_KEY_PASSWORD='...'
-dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys --password-env DOTPROOF_SIGNING_KEY_PASSWORD
-dotnet run -c Release --project tools/DotProof.Gate3 -- record --key keys/signing-key.json \
+dotproof keygen --out keys --password-env DOTPROOF_SIGNING_KEY_PASSWORD
+dotproof record --key keys/signing-key.json \
   --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --out story.receipt.json
 ```
 
@@ -33,10 +33,9 @@ Encryption protects the file only while it is stored. Anyone who gets the file c
 A rotation hands trust from one key to another. The old key signs the new key's public keys, and the new key signs the same statement.
 
 ```sh
-dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out newkeys
-dotnet run -c Release --project tools/DotProof.Gate3 -- rotate --old-key keys/signing-key.json \
-  --new-key newkeys/signing-key.json --out rotation.json
-dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json \
+dotproof keygen --out newkeys
+dotproof rotate --old-key keys/signing-key.json --new-key newkeys/signing-key.json --out rotation.json
+dotproof verify --trust keys/public-key.json \
   --rotations rotation.json --model-dir models story.receipt.json
 ```
 
@@ -47,8 +46,8 @@ The verifier starts from the `--trust` key, called the root, and follows any cha
 The root can revoke keys with a signed list of key ids:
 
 ```sh
-dotnet run -c Release --project tools/DotProof.Gate3 -- revoke --key keys/signing-key.json --revoke <key-id> --out revocation.json
-dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json \
+dotproof revoke --key keys/signing-key.json --revoke <key-id> --out revocation.json
+dotproof verify --trust keys/public-key.json \
   --rotations rotation.json --revocations revocation.json --model-dir models story.receipt.json
 ```
 

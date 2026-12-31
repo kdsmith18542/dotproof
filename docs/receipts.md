@@ -30,7 +30,7 @@ The verifier trusts only the public keys it is given. The key inside a receipt i
 | `steps` | one pass over the preceding tokens for each chosen step | a false step among those chosen, even if the signer lied |
 | `full` | the same arithmetic as the original run, in batches | a false step anywhere, even if the signer lied |
 
-For spot checks, choose steps the signer can't predict. The tile runner's [`--replay spot`](command-line.md#verify-1) picks random ones.
+For spot checks, choose steps the signer can't predict. [`--replay spot`](command-line.md#verify) picks random ones.
 
 A full replay already knows every token, so it runs up to 128 of them per pass instead of one at a time. This doesn't weaken the check: steps are compared in order, and a position's logits don't depend on later tokens, so a false token fails at its own step.
 
@@ -45,9 +45,9 @@ A full replay already knows every token, so it runs up to 128 of them per pass i
 A link statement states that one receipt follows another. It holds both receipts' heads and is sealed like a receipt. The receipts themselves don't change, so existing ones can be linked.
 
 ```sh
-dotnet run -c Release --project tools/DotProof.Gate3 -- link --key keys/signing-key.json \
+dotproof link --key keys/signing-key.json \
   --previous first.receipt.json --next second.receipt.json --out link.json
-dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --links link.json \
+dotproof verify --trust keys/public-key.json --links link.json \
   --model-dir models first.receipt.json second.receipt.json
 ```
 
@@ -61,12 +61,12 @@ An [OpenTimestamps](https://opentimestamps.org/) proof shows that a receipt file
 
 ```sh
 # Writes story.receipt.json.ots
-dotnet run -c Release --project tools/DotProof.Gate3 -- stamp story.receipt.json
+dotproof stamp story.receipt.json
 
 # Some hours later: completes the proof and names the block
-dotnet run -c Release --project tools/DotProof.Gate3 -- upgrade story.receipt.json.ots
+dotproof upgrade story.receipt.json.ots
 
-dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model-dir models \
+dotproof verify --trust keys/public-key.json --model-dir models \
   --timestamps story.receipt.json.ots --blocks blocks.txt story.receipt.json
 ```
 

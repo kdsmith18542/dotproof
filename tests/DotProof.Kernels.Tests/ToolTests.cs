@@ -1,0 +1,285 @@
+using System.Text.RegularExpressions;
+using DotProof.Model;
+using DotProof.Model.Conformance;
+using DotProof.Receipts;
+using DotProof.Tools;
+
+namespace DotProof.Kernels.Tests;
+
+/// <summary>
+/// The dotproof command line, which the Gate 3 and Gate 4 runners share: what each command does, its exit codes, and that an
+/// option with no effect is refused.
+/// </summary>
+public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
+{
+    /// <summary>A folder with two keys, model files, tiles with a signed manifest, and a receipt made from each.</summary>
+    public sealed class Workspace : IDisposable
+    {
+        public string Root { get; } = Directory.CreateTempSubdirectory("dotproof-tool-").FullName;
+
+        public Workspace()
+        {
+            // The built-in test model's own files, as a llama2.c checkpoint and as a Hugging Face model.
+            File.WriteAllBytes(In("model.bin"), SyntheticModel.ModelFile(SyntheticCheck.Seed));
+            File.WriteAllBytes(In("tok.bin"), SyntheticModel.TokenizerFile());
+            File.WriteAllBytes(In("model.safetensors"), SyntheticSafetensors.ModelFile("F32"));
+            File.WriteAllText(In("config.json"), SyntheticSafetensors.Config);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "byte-level-tokenizer.json"), In("tokenizer.json"));
+            foreach (string name in new[] { "public-key.json", "receipt.json", "receipt.json.ots", "blocks.txt" })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "gate3-fixture." + name), In("fixture." + name));
+            Ok("keygen --out @keys");
+            Ok("keygen --out @other");
+            Ok("tiles --out @tiles --model @model.bin --tokenizer @tok.bin --tile-bytes 1024 --key @keys/signing-key.json --manifest @manifest.json");
+            Ok("record --key @keys/signing-key.json --model @model.bin --tokenizer @tok.bin --tokens 1,5,77 --steps 12 --out @file.receipt.json");
+            Ok("record --key @keys/signing-key.json --manifest @manifest.json --tiles @tiles --tokens 1,5,77 --steps 12 --out @tiled.receipt.json");
+            File.WriteAllText(In("changed.receipt.json"), Regex.Replace(File.ReadAllText(In("file.receipt.json")), "\"max_new_tokens\": 12", "\"max_new_tokens\": 13"));
+        }
+
+        public string In(string name) => Path.Combine(Root, name);
+
+        /// <summary>Runs a command line: @ stands for the folder, and commas in --tokens for spaces.</summary>
+        public (int Code, string Out, string Error) Run(string line)
+        {
+            string[] args = [.. line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(a => a.Replace("@", Root + Path.DirectorySeparatorChar))];
+            int tokens = Array.IndexOf(args, "--tokens");
+            if (tokens >= 0) args[tokens + 1] = args[tokens + 1].Replace(',', ' ');
+            var output = new StringWriter();
+            var errors = new StringWriter();
+            return (Commands.Run(args, output, errors), output.ToString(), errors.ToString());
+        }
+
+        public string Ok(string line)
+        {
+            (int code, string output, string error) = Run(line);
+            Assert.True(code == 0, $"{line}: exit code {code}\n{output}{error}");
+            return output;
+        }
+
+        public void Dispose() => Directory.Delete(Root, recursive: true);
+    }
+
+    private const string Files = "--model @model.bin --tokenizer @tok.bin";
+    private const string Tiles = "--manifest @manifest.json --tiles @tiles";
+    private const string Trust = "--trust @keys/public-key.json";
+
+    private readonly Workspace _w;
+
+    public ToolTests(Workspace workspace) => _w = workspace;
+
+    private void Fails(int code, string message, string line)
+    {
+        (int actual, string output, string error) = _w.Run(line);
+        Assert.True(actual == code, $"{line}: exit code {actual}, expected {code}\n{output}{error}");
+        Assert.Contains(message, code == 2 ? error : output);
+    }
+
+    [Fact]
+    public void Help_covers_every_command_and_its_examples_are_accepted()
+    {
+        string overview = _w.Ok("--help");
+        Assert.Equal(overview, _w.Ok("-h"));
+        foreach (Command c in Commands.All)
+        {
+            Assert.Contains($"  {c.Name} ", overview);
+            string help = _w.Ok($"{c.Name} --help");
+            Assert.All(c.Groups.SelectMany(g => g.Options), o => Assert.Contains(o.Name, help));
+            Assert.All(help.Split('\n').TakeWhile(l => !l.StartsWith("Example", StringComparison.Ordinal)), l => Assert.True(l.TrimEnd().Length <= 100, l));
+            foreach (string example in c.Examples)
+            {
+                string[] args = [.. Regex.Matches(example, "\"([^\"]*)\"|(\\S+)").Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Value)];
+                Assert.Equal(c.Name, args[0]);
+                CommandLine.Parse(c.Name, args[1..], c.Spec);
+            }
+        }
+    }
+
+    [Fact]
+    public void Version_names_the_package_version() => Assert.Matches(@"^dotproof \d+\.\d+\.\d+\S* \(", _w.Ok("--version"));
+
+    [Theory]
+    [InlineData("", "Usage: dotproof COMMAND")]
+    [InlineData("frobnicate", "Unknown command frobnicate. Commands: keygen, record, verify,")]
+    [InlineData("--verbose", "Unknown command --verbose.")]
+    [InlineData("verify " + Trust + " --replay none @file.receipt.json --help", "--help takes no other arguments.")]
+    public void Without_a_real_command_the_exit_code_is_2(string line, string message) => Fails(2, message, line);
+
+    [Fact]
+    public void The_first_receipt_in_the_help_works()
+    {
+        _w.Ok("record --key @keys/signing-key.json --synthetic --prompt Once --out @first.receipt.json");
+        Assert.Contains("every step was recomputed", _w.Ok($"verify {Trust} --synthetic @first.receipt.json"));
+    }
+
+    [Theory]
+    [InlineData(Files)]
+    [InlineData("--synthetic")]
+    [InlineData(Tiles)]
+    [InlineData(Tiles + " --memory 200k --tile-cache 1m")]
+    public void Receipts_from_files_and_from_tiles_verify_either_way(string model)
+    {
+        Assert.Contains("All 2 receipt(s) verified: every step was recomputed.", _w.Ok($"verify {Trust} {model} @file.receipt.json @tiled.receipt.json"));
+        Assert.Contains("only the chosen steps", _w.Ok($"verify {Trust} {model} --replay steps --at 0,-1 @file.receipt.json"));
+        Assert.Contains("Spot check: steps ", _w.Ok($"verify {Trust} {model} --replay spot @file.receipt.json"));
+    }
+
+    [Fact]
+    public void Recording_from_files_and_from_tiles_gives_the_same_chain() => Assert.Equal(
+        ReceiptFile.Read(File.ReadAllText(_w.In("file.receipt.json"))).Chain.HeadHash(),
+        ReceiptFile.Read(File.ReadAllText(_w.In("tiled.receipt.json"))).Chain.HeadHash());
+
+    [Fact]
+    public void A_prompt_from_tiles_is_read_with_the_models_tokenizer()
+    {
+        const string record = "record --key @keys/signing-key.json --steps 4 --prompt Once";
+        string fromFiles = _w.Ok($"{record} {Files} --out @p1.receipt.json"), fromTiles = _w.Ok($"{record} {Tiles} --tokenizer @tok.bin --out @p2.receipt.json");
+        string Head(string output) => Regex.Match(output, "head [0-9a-f]{64}").Value;
+        Assert.NotEmpty(Head(fromFiles));
+        Assert.Equal(Head(fromFiles), Head(fromTiles));
+        Fails(2, "is not the tokenizer the manifest names", $"{record} {Tiles} --tokenizer @model.bin --out @p3.receipt.json");
+    }
+
+    [Fact]
+    public void A_hugging_face_model_records_and_verifies_with_16_bit_activations()
+    {
+        const string model = "--model @model.safetensors --config @config.json --tokenizer @tokenizer.json";
+        Assert.Contains("16-bit activations", _w.Ok($"record --key @keys/signing-key.json {model} --tokens 5,77 --steps 6 --out @hf.receipt.json"));
+        _w.Ok($"verify {Trust} {model} @hf.receipt.json");
+        Fails(1, "model files", $"verify {Trust} {Files} @hf.receipt.json");
+    }
+
+    [Theory]
+    [InlineData("trusted key", "--trust @other/public-key.json " + Files + " @file.receipt.json")]
+    [InlineData("trusted key", "--trust @other/public-key.json --replay none @file.receipt.json")]
+    [InlineData("the manifest is not trusted", "--trust @other/public-key.json " + Tiles + " @file.receipt.json")]
+    [InlineData("read: ", Trust + " " + Files + " @changed.receipt.json")]
+    [InlineData("1 of 2 receipt(s) FAILED", Trust + " " + Files + " @file.receipt.json @changed.receipt.json")]
+    [InlineData("read: ", Trust + " --replay none @config.json")]
+    [InlineData("can't replay within the budget", Trust + " " + Tiles + " --memory 1k @file.receipt.json")]
+    [InlineData("no step fits", Trust + " " + Files + " --replay spot --spot-macs 1 @file.receipt.json")]
+    public void A_failed_check_has_exit_code_1(string message, string arguments) => Fails(1, message, "verify " + arguments);
+
+    [Fact]
+    public void A_receipt_of_a_built_in_model_is_refused_with_another_model()
+    {
+        _w.Ok("record --key @keys/signing-key.json --synthetic --tokens 1,5 --steps 3 --out @builtin.receipt.json");
+        const string model = "--model @model.safetensors --config @config.json --tokenizer @tokenizer.json";
+        Fails(1, "model files", $"verify {Trust} {model} @builtin.receipt.json");
+    }
+
+    [Fact]
+    public void A_damaged_tile_fails_the_manifest_and_the_receipt()
+    {
+        string damaged = Directory.CreateDirectory(_w.In("damaged")).FullName;
+        foreach (string tile in Directory.GetFiles(_w.In("tiles"))) File.Copy(tile, Path.Combine(damaged, Path.GetFileName(tile)));
+        string first = Directory.GetFiles(damaged)[0];
+        byte[] bytes = File.ReadAllBytes(first);
+        bytes[7] ^= 1;
+        File.WriteAllBytes(first, bytes);
+        _w.Ok($"verify-manifest {Trust} --tiles @tiles @manifest.json");
+        Assert.Contains("signatures and layout only", _w.Ok($"verify-manifest {Trust} @manifest.json"));
+        Fails(1, "FAIL", $"verify-manifest {Trust} --tiles @damaged @manifest.json");
+        Fails(1, "FAIL", $"verify {Trust} --manifest @manifest.json --tiles @damaged @file.receipt.json");
+        Fails(1, "FAIL", "verify-manifest --trust @other/public-key.json @manifest.json");
+    }
+
+    [Fact]
+    public void Rotations_revocations_and_links_count_from_files_and_from_tiles()
+    {
+        _w.Ok("rotate --old-key @keys/signing-key.json --new-key @other/signing-key.json --out @rotation.json");
+        _w.Ok($"record --key @other/signing-key.json {Files} --tokens 1,5 --steps 5 --out @next.receipt.json");
+        _w.Ok("link --key @keys/signing-key.json --previous @file.receipt.json --next @next.receipt.json --out @link.json");
+        string id = ReceiptFile.ReadPublicKey(File.ReadAllText(_w.In("other/public-key.json"))).KeyIdHex;
+        _w.Ok($"revoke --key @keys/signing-key.json --revoke {id} --out @revocation.json");
+        foreach (string model in new[] { Files, Tiles, "--replay none" })
+        {
+            string verify = $"verify {Trust} {model} --links @link.json";
+            Assert.Contains("PASS receipt chain", _w.Ok($"{verify} --rotations @rotation.json @file.receipt.json @next.receipt.json"));
+            Fails(1, "FAIL receipt chain", $"{verify} --rotations @rotation.json @next.receipt.json @file.receipt.json");
+            Fails(1, "trusted key", $"{verify} @file.receipt.json @next.receipt.json");
+            Fails(1, "trusted key", $"{verify} --rotations @rotation.json --revocations @revocation.json @file.receipt.json @next.receipt.json");
+        }
+    }
+
+    [Fact]
+    public void The_stored_receipt_and_its_timestamp_verify()
+    {
+        const string stamps = "--timestamps @fixture.receipt.json.ots --blocks @fixture.blocks.txt";
+        const string stamped = $"verify --trust @fixture.public-key.json --synthetic {stamps} @fixture.receipt.json";
+        Assert.Contains("it existed by 2026-12-31 00:00 UTC", _w.Ok($"{stamped} --min-difficulty 0"));
+        Fails(1, "FAIL timestamp", stamped);
+        Fails(1, "none of the timestamps is for this file", $"verify {Trust} --replay none {stamps} @file.receipt.json");
+    }
+
+    [Fact]
+    public void An_encrypted_key_needs_its_password()
+    {
+        const string variable = "DOTPROOF_TOOL_TEST_PASSWORD";
+        string record = $"record --key @locked/signing-key.json {Files} --tokens 1 --steps 1 --out @locked.receipt.json";
+        Environment.SetEnvironmentVariable(variable, "correct horse");
+        _w.Ok($"keygen --out @locked --password-env {variable}");
+        _w.Ok($"{record} --password-env {variable}");
+        Fails(2, "encrypted", record);
+        Environment.SetEnvironmentVariable(variable, "wrong");
+        Fails(2, "error:", $"{record} --password-env {variable}");
+        Environment.SetEnvironmentVariable(variable, null);
+        Fails(2, "not set or is empty", $"{record} --password-env {variable}");
+    }
+
+    [Fact]
+    public void Plan_says_whether_a_run_fits()
+    {
+        _w.Ok("plan --manifest @manifest.json --prompt-tokens 3 --steps 12 --memory 1g");
+        Fails(1, "Does not fit", "plan --manifest @manifest.json --prompt-tokens 3 --steps 12 --memory 1k");
+        Fails(1, "Does not fit", $"record --key @keys/signing-key.json {Tiles} --memory 1k --tokens 1 --out @never.receipt.json");
+        Assert.False(File.Exists(_w.In("never.receipt.json")));
+    }
+
+    [Theory]
+    // One model, no more and no less.
+    [InlineData("No model is given.", "verify " + Trust + " @file.receipt.json")]
+    [InlineData("--model and --synthetic can't be used together", "verify " + Trust + " --synthetic " + Files + " @file.receipt.json")]
+    [InlineData("--model and --manifest can't be used together", "verify " + Trust + " " + Files + " " + Tiles + " @file.receipt.json")]
+    [InlineData("--tokenizer is required", "verify " + Trust + " --model @model.bin @file.receipt.json")]
+    [InlineData("--tiles is required", "verify " + Trust + " --manifest @manifest.json @file.receipt.json")]
+    [InlineData("--config needs --model", "verify " + Trust + " --synthetic --config @config.json @file.receipt.json")]
+    [InlineData("--tokenizer needs --model", "verify " + Trust + " " + Tiles + " --tokenizer @tok.bin @file.receipt.json")]
+    // Options that would have no effect.
+    [InlineData("--memory needs --manifest", "verify " + Trust + " " + Files + " --memory 1g @file.receipt.json")]
+    [InlineData("--tiles needs --manifest", "verify " + Trust + " " + Files + " --tiles @tiles @file.receipt.json")]
+    [InlineData("--model needs a replay", "verify " + Trust + " --replay none " + Files + " @file.receipt.json")]
+    [InlineData("--threads needs a replay", "verify " + Trust + " --replay none --threads 2 @file.receipt.json")]
+    [InlineData("--at needs --replay steps", "verify " + Trust + " " + Files + " --at 0 @file.receipt.json")]
+    [InlineData("--spot-macs needs --replay spot", "verify " + Trust + " " + Files + " --spot-macs 9 @file.receipt.json")]
+    [InlineData("--blocks needs --timestamps", "verify " + Trust + " --replay none --blocks @b.txt @file.receipt.json")]
+    [InlineData("--timestamps needs --blocks", "verify " + Trust + " --replay none --timestamps @x.ots @file.receipt.json")]
+    [InlineData("--trust needs --manifest", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 " + Trust)]
+    [InlineData("--rotations needs --manifest", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --rotations @r.json")]
+    [InlineData("--tokenizer needs --model or --manifest", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --tokenizer @tok.bin")]
+    [InlineData("--activations can't be used with --manifest", "record --key @keys/signing-key.json --out @x.json " + Tiles + " --tokens 1 --activations 16")]
+    [InlineData("--prompt and --tokens can't be used together", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --prompt Hi")]
+    [InlineData("--stop-tokens and --no-stop-at-bos can't be used together", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --stop-tokens 2 --no-stop-at-bos")]
+    [InlineData("--seed needs --temperature-q16", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --seed 7")]
+    [InlineData("--temperature-q16 above 0 needs --seed", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --temperature-q16 65536")]
+    [InlineData("--manifest needs --key", "tiles --out @t2 --synthetic --manifest @m2.json")]
+    [InlineData("--key needs --manifest", "tiles --out @t2 --synthetic --key @keys/signing-key.json")]
+    [InlineData("Unknown option --config for tiles", "tiles --out @t2 --model @model.safetensors --config @config.json --tokenizer @tokenizer.json")]
+    [InlineData("--tile-cache needs --tiles", "verify-manifest " + Trust + " --tile-cache 1m @manifest.json")]
+    [InlineData("--tokens and --prompt-tokens can't be used together", "plan --manifest @manifest.json --memory 1g --tokens 1 --prompt-tokens 2")]
+    // Values that make no sense.
+    [InlineData("--replay is full, spot, steps or none", "verify " + Trust + " --replay some @file.receipt.json")]
+    [InlineData("--threads is from 1", "verify " + Trust + " " + Files + " --threads 0 @file.receipt.json")]
+    [InlineData("--at takes whole numbers", "verify " + Trust + " " + Files + " --replay steps --at first @file.receipt.json")]
+    [InlineData("--memory is a number of bytes", "verify " + Trust + " " + Tiles + " --memory lots @file.receipt.json")]
+    [InlineData("Path Fast is not supported here", "verify " + Trust + " " + Files + " --path Fast @file.receipt.json")]
+    [InlineData("--steps is a whole number", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --steps many")]
+    // Files that aren't there or aren't what they should be.
+    [InlineData("Download both from https://huggingface.co/", "verify " + Trust + " --model-dir @nowhere @file.receipt.json")]
+    [InlineData("nothere.json", "verify " + Trust + " --replay none @nothere.json")]
+    [InlineData("config.json: ", "verify --trust @config.json --replay none @file.receipt.json")]
+    [InlineData("already has a key", "keygen --out @keys")]
+    public void A_command_that_makes_no_sense_has_exit_code_2(string message, string line)
+    {
+        Fails(2, message, line);
+        Assert.False(File.Exists(_w.In("x.json")));
+    }
+}

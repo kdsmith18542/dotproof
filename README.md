@@ -14,25 +14,43 @@ DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and 
 - **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 
-DotProof is a library for .NET 10 and .NET 11, with command-line runners. It is in preview: the API may change, and no package has been published yet.
+DotProof is a command-line tool, `dotproof`, and a library, both for .NET 10 and .NET 11. It is in preview: options and the API may change, and no package has been published yet.
 
 ## Quick start
 
-You need the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0), or the .NET 10 SDK with the environment variable `DotProofTfm` set to `net10.0`. Run these commands from the root of the repository.
+Until the first release, build the tool from this repository. You need the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0), or the .NET 10 SDK with the environment variable `DotProofTfm` set to `net10.0`.
 
 ```sh
-# Download stories260K, a 1 MB model, into models/
-dotnet run -c Release --project tools/DotProof.Gate2 -- --fetch --fetch-only
+git clone https://github.com/kdsmith18542/dotproof
+cd dotproof
+dotnet pack src/DotProof.Tool -c Release -o artifacts/packages
+dotnet tool install --global DotProof.Tool --prerelease --source artifacts/packages
+```
 
+From the first release on, `dotnet tool install --global DotProof.Tool --prerelease` will be enough.
+
+Make and check a first receipt with a small built-in test model. Its weights are random, so its text has no meaning.
+
+```sh
 # Create a signing key and its public key
-dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys
+dotproof keygen --out keys
 
 # Run the model and write a signed receipt
-dotnet run -c Release --project tools/DotProof.Gate3 -- record --key keys/signing-key.json --model-dir models \
-  --prompt "Once upon a time" --out story.receipt.json
+dotproof record --key keys/signing-key.json --synthetic --prompt "Once upon a time" --steps 16 --out first.receipt.json
 
 # Check the signatures and recompute every step
-dotnet run -c Release --project tools/DotProof.Gate3 -- verify --trust keys/public-key.json --model-dir models story.receipt.json
+dotproof verify --trust keys/public-key.json --synthetic first.receipt.json
+```
+
+Then try stories260K, a 1 MB model that writes short stories:
+
+```sh
+# Download the model and its tokenizer into models/
+curl -L --create-dirs -o models/stories260K.bin https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K/stories260K.bin
+curl -L -o models/tok512.bin https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K/tok512.bin
+
+dotproof record --key keys/signing-key.json --model-dir models --prompt "Once upon a time" --out story.receipt.json
+dotproof verify --trust keys/public-key.json --model-dir models story.receipt.json
 ```
 
 Keep `keys/signing-key.json` private. Give `keys/public-key.json` to the people who will verify your receipts. The [command-line reference](docs/command-line.md) lists every command and option.
@@ -43,8 +61,8 @@ To use DotProof from C#, see the [library example](src/DotProof/README.md#record
 
 | Model | Files | Notes |
 | --- | --- | --- |
-| [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) | downloaded by the runner | 260K parameters; used in the examples |
-| [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | downloaded by the runner | 135M parameters, general purpose |
+| [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) | `stories260K.bin` and `tok512.bin` | 260K parameters; used in the examples |
+| [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | `model.safetensors`, `config.json` and `tokenizer.json` | 135M parameters, general purpose |
 | Other llama2.c models | a legacy (version 0) float32 checkpoint and its tokenizer | |
 | Other Hugging Face Llama models | one `.safetensors` file, `config.json` and `tokenizer.json` | the tokenizer must be of the same kind as SmolLM2's |
 
@@ -65,7 +83,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 
 - Models must be Llama-type, with weights in a single file.
 - Of the Hugging Face tokenizers, only SmolLM2's kind is supported.
-- Hugging Face models can't be run from tiles through the command line.
+- Hugging Face models can't be split into tiles through the command line.
 - Tiles are read from a local directory or from memory. There is no network store.
 - Revocation lists are files you pass to the verifier. DotProof doesn't fetch or expire them.
 
@@ -73,7 +91,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 
 | Page | Contents |
 | --- | --- |
-| [Command-line reference](docs/command-line.md) | every runner, command and option |
+| [Command-line reference](docs/command-line.md) | every command and option of `dotproof` |
 | [Models](docs/models.md) | model files, settings, tokenizers and stop tokens |
 | [Receipts](docs/receipts.md) | what a receipt holds, verification, links and timestamps |
 | [Keys](docs/keys.md) | encrypted keys, rotation and revocation |

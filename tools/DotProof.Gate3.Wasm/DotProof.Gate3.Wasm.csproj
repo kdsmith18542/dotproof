@@ -24,11 +24,11 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\CommandLine.cs" Link="CommandLine.cs" />
+    <Compile Include="..\..\src\DotProof.Tool\*.cs" Exclude="..\..\src\DotProof.Tool\Program.cs" LinkBase="Tool" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\DotProof.Gate3\Program.cs" Link="Program.cs" />
-    <Compile Include="..\DotProof.Gate3\Calendars.cs" Link="Calendars.cs" />
   </ItemGroup>
 
   <ItemGroup>
