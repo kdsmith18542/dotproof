@@ -25,7 +25,7 @@ public enum StopReason : byte
 /// Names the integer arithmetic the run used (<see cref="ModelSettings.Arithmetic"/>). Any change to DotProof's
 /// arithmetic that changes a bit must change this name, so an old receipt is never checked against new arithmetic.
 /// </param>
-/// <param name="ModelSha256">SHA-256 of the checkpoint file.</param>
+/// <param name="ModelSha256">SHA-256 of the checkpoint file, or <see cref="ShardedSafetensors.Sha256"/> for several.</param>
 /// <param name="TokenizerSha256">SHA-256 of the tokenizer file.</param>
 /// <param name="QuantizedSha256">SHA-256 of the integer model built from the checkpoint (<c>QuantizedModel.Sha256</c>).</param>
 /// <param name="Settings">

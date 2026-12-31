@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Hugging Face models with weights split over several `.safetensors` files can be used: pass `model.safetensors.index.json` as `--model`, or open it with `ISafetensors.Open`.
+
 ## 0.1.0-preview.1
 
 The first preview of DotProof. It runs small Llama-type language models with integer arithmetic, so every CPU gives the same bits, and signs a receipt that anyone can check by running the model again.

@@ -49,7 +49,7 @@ An option that is unknown, repeated or without its value gives code 2. So does o
 | --- | --- |
 | `--model-dir DIR` | [stories260K](models.md#llama2c-models), from a directory that holds `stories260K.bin` and `tok512.bin`; both are checked by SHA-256 |
 | `--model FILE --tokenizer FILE` | a llama2.c model |
-| `--model FILE --config FILE --tokenizer FILE` | a Hugging Face Llama |
+| `--model FILE --config FILE --tokenizer FILE` | a Hugging Face Llama: a `.safetensors` file, or the `model.safetensors.index.json` of [weights in several files](models.md#weights-in-several-files) |
 | `--synthetic` | a small built-in test model with random weights, which needs no download |
 | `--manifest FILE --tiles DIR` | a model split with [`tiles`](#tiles) |
 

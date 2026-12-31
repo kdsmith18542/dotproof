@@ -190,7 +190,7 @@ public static class TileLayout
 /// tile in <see cref="TileLayout"/> order. DotProof.Receipts hashes, signs and verifies it.
 /// </summary>
 /// <param name="Arithmetic">The integer arithmetic the tiles are for, as a receipt names it.</param>
-/// <param name="ModelSha256">SHA-256 of the checkpoint file the model was quantized from.</param>
+/// <param name="ModelSha256">SHA-256 of the checkpoint file the model was quantized from, or <see cref="ShardedSafetensors.Sha256"/> for several.</param>
 /// <param name="TokenizerSha256">SHA-256 of the tokenizer file.</param>
 /// <param name="QuantizedSha256">SHA-256 of the integer model (<see cref="QuantizedModel.Sha256"/>); reading every tile recomputes it.</param>
 /// <param name="TileBytes">The tile size the layout was cut with.</param>

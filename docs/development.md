@@ -102,7 +102,7 @@ dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensor
 | `--fetch` | download stories260K's files if they are missing |
 | `--fetch-only` | with `--fetch`, stop after downloading |
 | `--model-dir DIR` | where stories260K's files are (default: `models`) |
-| `--model FILE` | run this model instead of stories260K: a llama2.c checkpoint, or a `.safetensors` file with `--config` |
+| `--model FILE` | run this model instead of stories260K: a llama2.c checkpoint; with `--config`, a `.safetensors` file or a `model.safetensors.index.json` |
 | `--config FILE` | the Hugging Face model's `config.json` |
 | `--tokenizer FILE` | the model's tokenizer |
 | `--prompt TEXT`, `--steps N` | the prompt and the number of tokens to generate (default: 64) |

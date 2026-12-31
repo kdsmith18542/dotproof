@@ -34,7 +34,7 @@ public sealed class QuantMatrix
     }
 
     /// <summary>Quantizes a two-dimensional BF16 or F32 tensor, reading as many rows at a time as fit in 1 MiB of float32 (at least one).</summary>
-    public static QuantMatrix FromSafetensors(SafetensorsFile file, SafetensorsTensor tensor)
+    public static QuantMatrix FromSafetensors(ISafetensors file, SafetensorsTensor tensor)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(tensor);
@@ -125,12 +125,12 @@ public sealed class QuantizedModel : IModelWeights
     }
 
     /// <summary>
-    /// Quantizes a Hugging Face Llama from its safetensors file, reading a few rows at a time, so the float weights are
+    /// Quantizes a Hugging Face Llama from its safetensors file or files, reading a few rows at a time, so the float weights are
     /// never in memory together. The same weights and settings give the same integer model, and so the same hash, as
     /// <see cref="FromCheckpoint"/>.
     /// </summary>
     /// <param name="config">The shape and settings, from <see cref="HuggingFaceLlama.ParseConfig"/>.</param>
-    public static QuantizedModel FromSafetensors(SafetensorsFile file, ModelConfig config)
+    public static QuantizedModel FromSafetensors(ISafetensors file, ModelConfig config)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(config);

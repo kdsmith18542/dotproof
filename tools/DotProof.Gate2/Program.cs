@@ -80,9 +80,12 @@ if (!synthQuant) failures++;
 Console.WriteLine($"  {"quantized weights",-44} {(synthQuant ? "same as pinned" : "DIFFERENT from pinned")}");
 foreach (string dtype in new[] { "F32", "BF16" })
 {
-    bool ok = SyntheticSafetensors.Load(dtype).Sha256() == SyntheticSafetensors.QuantizedSha256(dtype);
-    if (!ok) failures++;
-    Console.WriteLine($"  {$"quantized weights, {dtype} safetensors",-44} {(ok ? "same as pinned" : "DIFFERENT from pinned")}");
+    foreach ((string files, QuantizedModel m) in new[] { ("safetensors", SyntheticSafetensors.Load(dtype)), ("safetensors in shards", SyntheticSafetensors.LoadSharded(dtype)) })
+    {
+        bool ok = m.Sha256() == SyntheticSafetensors.QuantizedSha256(dtype);
+        if (!ok) failures++;
+        Console.WriteLine($"  {$"quantized weights, {dtype} {files}",-44} {(ok ? "same as pinned" : "DIFFERENT from pinned")}");
+    }
 }
 bool splitQuant = SyntheticSplitCheck.Model.Sha256() == SyntheticSplitCheck.QuantizedSha256;
 if (!splitQuant) failures++;
@@ -273,8 +276,8 @@ static int RunHuggingFace(string modelFile, string configFile, int activationBit
         ModelConfig c = llama.Config;
         Console.WriteLine($"dim {c.Dim}, hidden {c.HiddenDim}, {c.Layers} layers, {c.Heads} heads ({c.KvHeads} KV), vocab {c.VocabSize}, context {c.SeqLen}, {(c.SharedClassifier ? "shared" : "separate")} classifier");
         Console.WriteLine($"{c.Settings.Arithmetic}: rotary base {c.Settings.RopeBase}, {c.Settings.RopeLayout} pairs, norm epsilon {c.Settings.NormEpsilonQ32} / 2^32, {c.Settings.ActivationBits}-bit activations; stop tokens {(llama.StopTokens.Count == 0 ? "none" : string.Join(',', llama.StopTokens))}");
-        using var file = SafetensorsFile.Open(modelFile);
-        Console.WriteLine($"File: {file.Length:N0} bytes, {file.Tensors.Count} tensors, SHA-256 {Convert.ToHexStringLower(file.Sha256())}");
+        using ISafetensors file = ISafetensors.Open(modelFile);
+        Console.WriteLine($"Weights: {file.Length:N0} bytes, {file.Tensors.Count} tensors, SHA-256 {Convert.ToHexStringLower(file.Sha256())}");
         var sw = Stopwatch.StartNew();
         var model = QuantizedModel.FromSafetensors(file, c);
         Console.WriteLine($"Quantized in {sw.Elapsed.TotalSeconds:F1} s, SHA-256 {model.Sha256()}");

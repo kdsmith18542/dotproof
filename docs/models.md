@@ -12,22 +12,36 @@ The format doesn't record the rotary base, the RoPE pair layout or the RMSNorm Î
 
 ## Hugging Face Llama models
 
-A model needs three files: the weights in one `.safetensors` file (BF16 or F32), `config.json` and `tokenizer.json`.
+A model needs its weights in `.safetensors` format (BF16 or F32), `config.json` and `tokenizer.json`.
 
 ```csharp
 HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes("config.json"));
-using SafetensorsFile file = SafetensorsFile.Open("model.safetensors");
+using ISafetensors file = ISafetensors.Open("model.safetensors"); // or "model.safetensors.index.json"
 QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);
 ```
 
 `ReceiptModel.FromHuggingFace` builds the same model for recording and verifying receipts.
 
-- **Memory.** Weights are read about a megabyte at a time, so the file can be larger than memory. The int8 model must fit in memory.
+- **Memory.** Weights are read about a megabyte at a time, so the files can be larger than memory. The int8 model must fit in memory.
 - **Supported configurations.** DotProof refuses a config that asks for something it doesn't compute: a model type other than `llama`, an activation other than SiLU, biases, scaled rotary embeddings, a head size other than dim / heads, or quantized weights.
-- **Tensors.** The file must hold exactly the tensors the config describes. Stored `rotary_emb.inv_freq` tensors are ignored.
+- **Tensors.** The weights must hold exactly the tensors the config describes. Stored `rotary_emb.inv_freq` tensors are ignored.
 - **File checks.** The header must be strict JSON of at most 100 MB without repeated names. Each tensor's size must match its shape, and the tensors must cover the rest of the file with no gap or overlap. NaN and infinity are refused.
 
 The same weights and settings give the same integer model, and the same hash, whichever file format they come from.
+
+### Weights in several files
+
+Larger models come as shards, `model-00001-of-00002.safetensors` and so on, with a `model.safetensors.index.json` that says which shard holds each tensor. Keep them all in one folder and pass the index as the model:
+
+```sh
+dotproof record --key keys/signing-key.json \
+  --model model.safetensors.index.json --config config.json --tokenizer tokenizer.json \
+  --prompt "Hello" --out hello.receipt.json
+```
+
+DotProof reads the shards the index names from the index's own folder, and checks that each holds exactly the tensors the index says. An index can name up to 512 files and be up to 4 MiB.
+
+Split or not, the same weights give the same integer model. The files differ, though, so a receipt made from shards needs the same shards to verify. See [Checkpoint hash](formats.md#checkpoint-hash).
 
 ### SmolLM2-135M
 

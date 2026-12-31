@@ -16,7 +16,7 @@ internal sealed partial class Commands
     private static readonly Option[] Files260K =
     [
         new("--model-dir", "DIR", "stories260K: the directory that holds stories260K.bin and tok512.bin"),
-        new("--model", "FILE", "a llama2.c checkpoint, or a .safetensors file with --config"),
+        new("--model", "FILE", "a llama2.c checkpoint; with --config, a .safetensors file or model.safetensors.index.json"),
         new("--tokenizer", "FILE", "the model's tokenizer file"),
     ];
 
