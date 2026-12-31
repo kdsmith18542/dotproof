@@ -69,7 +69,7 @@ public static class SyntheticModel
     }
 
     // xorshift64*, uniform in [0, 1) with 53 bits.
-    private static double Next(ref ulong s)
+    internal static double Next(ref ulong s)
     {
         s ^= s >> 12;
         s ^= s << 25;

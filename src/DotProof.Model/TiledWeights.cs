@@ -88,7 +88,7 @@ public sealed class TiledWeights : IModelWeights
         get
         {
             long Matrix(QuantMatrix m) => m.Values.Length + 8L * m.Scales.Length;
-            long Layer(QuantLayer l) => 4L * (l.AttNorm.Length + l.FfnNorm.Length)
+            long Layer(QuantLayer l) => 4L * (l.AttNorm.Length + l.FfnNorm.Length + (l.QNorm?.Length ?? 0) + (l.KNorm?.Length ?? 0))
                 + Matrix(l.Wq) + Matrix(l.Wk) + Matrix(l.Wv) + Matrix(l.Wo) + Matrix(l.W1) + Matrix(l.W2) + Matrix(l.W3);
             return Matrix(Embedding) + (ReferenceEquals(Classifier, Embedding) ? 0 : Matrix(Classifier)) + 4L * FinalNorm.Length
                 + _resident.Sum(Layer) + (_slot is null ? 0 : Layer(_slot)) + _reader.BufferBytes;
@@ -103,19 +103,29 @@ public sealed class TiledWeights : IModelWeights
 
     private QuantLayer NewLayer()
     {
-        int b = TileLayout.FirstTensorOfLayer(0);
+        int b = TileLayout.FirstTensorOfLayer(Config, 0), f = b + TileLayout.TensorsPerLayer(Config) - 4; // f: the FFN's four tensors
+        bool qk = Config.Settings.QkNorm;
         IReadOnlyList<TensorTiles> t = _manifest.Tensors;
         return new QuantLayer(new int[Config.Dim], NewMatrix(t[b + 1]), NewMatrix(t[b + 2]), NewMatrix(t[b + 3]), NewMatrix(t[b + 4]),
-            new int[Config.Dim], NewMatrix(t[b + 6]), NewMatrix(t[b + 7]), NewMatrix(t[b + 8]));
+            new int[Config.Dim], NewMatrix(t[f + 1]), NewMatrix(t[f + 2]), NewMatrix(t[f + 3]))
+        {
+            QNorm = qk ? new int[Config.HeadSize] : null,
+            KNorm = qk ? new int[Config.HeadSize] : null,
+        };
     }
 
     private void LoadLayer(int layer, QuantLayer into)
     {
-        int b = TileLayout.FirstTensorOfLayer(layer);
+        int b = TileLayout.FirstTensorOfLayer(Config, layer), f = b + TileLayout.TensorsPerLayer(Config) - 4;
         Load(b, into.AttNorm);
         Load(b + 1, into.Wq); Load(b + 2, into.Wk); Load(b + 3, into.Wv); Load(b + 4, into.Wo);
-        Load(b + 5, into.FfnNorm);
-        Load(b + 6, into.W1); Load(b + 7, into.W2); Load(b + 8, into.W3);
+        if (into.QNorm is int[] q && into.KNorm is int[] k)
+        {
+            Load(b + 5, q);
+            Load(b + 6, k);
+        }
+        Load(f, into.FfnNorm);
+        Load(f + 1, into.W1); Load(f + 2, into.W2); Load(f + 3, into.W3);
     }
 
     private static QuantMatrix NewMatrix(TensorTiles t) => new(t.Rows, t.Cols, new sbyte[(long)t.Rows * t.Cols], new long[t.Rows]);

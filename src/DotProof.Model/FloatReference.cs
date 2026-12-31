@@ -11,7 +11,11 @@ namespace DotProof.Model;
 /// </remarks>
 public sealed class FloatReference
 {
-    private sealed record Layer(float[] RmsAtt, float[] Wq, float[] Wk, float[] Wv, float[] Wo, float[] RmsFfn, float[] W1, float[] W2, float[] W3);
+    private sealed record Layer(float[] RmsAtt, float[] Wq, float[] Wk, float[] Wv, float[] Wo, float[] RmsFfn, float[] W1, float[] W2, float[] W3)
+    {
+        public float[]? QNorm { get; init; }
+        public float[]? KNorm { get; init; }
+    }
 
     private readonly ModelConfig _c;
     private readonly float[] _emb, _rmsFinal, _cls;
@@ -60,7 +64,12 @@ public sealed class FloatReference
         }
         float[] embedding = Next();
         var layers = new Layer[config.Layers];
-        for (int l = 0; l < layers.Length; l++) layers[l] = new Layer(Next(), Next(), Next(), Next(), Next(), Next(), Next(), Next(), Next());
+        for (int l = 0; l < layers.Length; l++)
+        {
+            float[][] att = [Next(), Next(), Next(), Next(), Next()];
+            (float[]? qNorm, float[]? kNorm) = config.Settings.QkNorm ? (Next(), Next()) : (null, null);
+            layers[l] = new Layer(att[0], att[1], att[2], att[3], att[4], Next(), Next(), Next(), Next()) { QNorm = qNorm, KNorm = kNorm };
+        }
         return new FloatReference(config, embedding, layers, Next(), config.SharedClassifier ? null : Next(), maxPositions, maxThreads);
     }
 
@@ -78,7 +87,11 @@ public sealed class FloatReference
             return v;
         }
         static float[] G(int[] gains) => Array.ConvertAll(gains, g => g / 65536f);
-        return new FloatReference(model.Config, M(model.Embedding), [.. model.Layers.Select(l => new Layer(G(l.AttNorm), M(l.Wq), M(l.Wk), M(l.Wv), M(l.Wo), G(l.FfnNorm), M(l.W1), M(l.W2), M(l.W3)))],
+        return new FloatReference(model.Config, M(model.Embedding), [.. model.Layers.Select(l => new Layer(G(l.AttNorm), M(l.Wq), M(l.Wk), M(l.Wv), M(l.Wo), G(l.FfnNorm), M(l.W1), M(l.W2), M(l.W3))
+            {
+                QNorm = l.QNorm is null ? null : G(l.QNorm),
+                KNorm = l.KNorm is null ? null : G(l.KNorm),
+            })],
             G(model.FinalNorm), model.Config.SharedClassifier ? null : M(model.Classifier), maxPositions, maxThreads);
     }
 
@@ -97,11 +110,12 @@ public sealed class FloatReference
     public double[] Forward(int token, int pos)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(pos, _maxPositions);
-        int dim = _c.Dim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize, kvMul = _c.Heads / _c.KvHeads;
+        int dim = _c.Dim, qDim = _c.QueryDim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize, kvMul = _c.Heads / _c.KvHeads;
         var x = new double[dim];
         for (int i = 0; i < dim; i++) x[i] = _emb[token * dim + i];
         var xb = new double[dim];
-        var q = new double[dim];
+        var q = new double[qDim];
+        var mixed = new double[qDim];
         var k = new double[kvDim];
         var v = new double[kvDim];
         var att = new double[pos + 1];
@@ -111,10 +125,12 @@ public sealed class FloatReference
         {
             Layer w = _layers[l];
             RmsNorm(xb, x, w.RmsAtt);
-            MatMul(q, xb, w.Wq, dim, dim);
+            MatMul(q, xb, w.Wq, dim, qDim);
             MatMul(k, xb, w.Wk, dim, kvDim);
             MatMul(v, xb, w.Wv, dim, kvDim);
-            for (int i = 0; i < dim; i += 2)
+            if (w.QNorm is not null) HeadNorms(q, w.QNorm);
+            if (w.KNorm is not null) HeadNorms(k, w.KNorm);
+            for (int i = 0; i < qDim; i += 2)
             {
                 int headDim = i % hs;
                 double freq = 1.0 / Math.Pow(_ropeBase, headDim / (double)hs);
@@ -128,7 +144,7 @@ public sealed class FloatReference
             Array.Copy(k, 0, _keyCache, lo + (long)pos * kvDim, kvDim);
             Array.Copy(v, 0, _valueCache, lo + (long)pos * kvDim, kvDim);
 
-            Array.Clear(xb);
+            Array.Clear(mixed);
             for (int h = 0; h < _c.Heads; h++)
             {
                 int kvOff = (h / kvMul) * hs;
@@ -145,11 +161,11 @@ public sealed class FloatReference
                 for (int t = 0; t <= pos; t++)
                 {
                     double a = att[t] / sum;
-                    for (int i = 0; i < hs; i++) xb[h * hs + i] += a * _valueCache[lo + (long)t * kvDim + kvOff + i];
+                    for (int i = 0; i < hs; i++) mixed[h * hs + i] += a * _valueCache[lo + (long)t * kvDim + kvOff + i];
                 }
             }
             var xb2 = new double[dim];
-            MatMul(xb2, xb, w.Wo, dim, dim);
+            MatMul(xb2, mixed, w.Wo, qDim, dim);
             for (int i = 0; i < dim; i++) x[i] += xb2[i];
 
             RmsNorm(xb, x, w.RmsFfn);
@@ -178,6 +194,17 @@ public sealed class FloatReference
         foreach (double v in x) ss += v * v;
         double scale = 1.0 / Math.Sqrt(ss / x.Length + _epsilon);
         for (int i = 0; i < x.Length; i++) o[i] = w[i] * (scale * x[i]);
+    }
+
+    // Each head is normalized on its own with the same gains.
+    private void HeadNorms(double[] x, float[] w)
+    {
+        for (int first = 0; first < x.Length; first += w.Length)
+        {
+            double[] head = x[first..(first + w.Length)];
+            RmsNorm(head, head, w);
+            head.CopyTo(x, first);
+        }
     }
 
     // out[i] = Σ_j W[i, j] · x[j], W is d × n. Each row is summed whole by one thread.

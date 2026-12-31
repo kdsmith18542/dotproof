@@ -4,6 +4,9 @@
 
 - Hugging Face models with weights split over several `.safetensors` files can be used: pass `model.safetensors.index.json` as `--model`, or open it with `ISafetensors.Open`.
 - The tokenizers of Llama 2, TinyLlama, Code Llama, Yi and Llama 3 are supported, besides SmolLM2's. `ByteLevelTokenizer` is now called `HuggingFaceTokenizer`.
+- Qwen3 models can be used, and so can Llama models whose `head_dim` isn't dim / heads. Existing receipts, manifests and hashes don't change. DotProof 0.1.0-preview.1 can't verify receipts from Qwen3 models.
+- A model that shares its output matrix with the embedding may store a second copy of it, if the values are the same.
+- `TileLayout.FirstTensorOfLayer` now takes the model's configuration, because Qwen3's layers have two more tensors.
 
 ## 0.1.0-preview.1
 

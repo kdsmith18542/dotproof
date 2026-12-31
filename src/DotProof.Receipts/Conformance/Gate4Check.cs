@@ -59,6 +59,8 @@ public static class Gate4Check
     /// <summary>The second synthetic model with 16-bit activations.</summary>
     public static Gate4Subject SyntheticSplit { get; } = SyntheticSettings with { Label = "synthetic split", Model = SyntheticSplitCheck.Model };
 
+    private static int IndexOf(ModelManifest m, string tensor) => Enumerable.Range(0, m.Tensors.Count).First(i => m.Tensors[i].Name == tensor);
+
     /// <summary>Splits the subject's model into tiles in a new in-memory store and returns its manifest.</summary>
     public static (ModelManifest Manifest, MemoryTileStore Store) Build(Gate4Subject s)
     {
@@ -325,9 +327,9 @@ public static class Gate4Check
             return copy;
         }
         ModelManifest WithTensor(int index, TensorTiles t) => m with { Tensors = [.. m.Tensors.Select((x, i) => i == index ? t : x)] };
-        int w1 = TileLayout.FirstTensorOfLayer(0) + 6;
+        int w1 = IndexOf(m, "layers.0.w1");
         TensorTiles swappedTiles = m.Tensors[w1] with { Tiles = [m.Tensors[w1].Tiles[1], m.Tensors[w1].Tiles[0], .. m.Tensors[w1].Tiles.Skip(2)] };
-        int lastLayer = TileLayout.FirstTensorOfLayer(m.Config.Layers - 1);
+        int lastLayer = TileLayout.FirstTensorOfLayer(m.Config, m.Config.Layers - 1);
 
         ModelSettings settings = m.Config.Settings;
         SealedManifest Resettle(ModelSettings x) => key.Seal(m with { Config = m.Config with { Settings = x }, Arithmetic = x.Arithmetic });
@@ -356,7 +358,8 @@ public static class Gate4Check
             ("another rotary base, trusted reseal", Resettle(settings with { RopeBase = settings.RopeBase + 1 }), new(trusted, store)),
             ("the other pair layout, trusted reseal", Resettle(settings with { RopeLayout = 1 - settings.RopeLayout }), new(trusted, store)),
             ("another norm epsilon, trusted reseal", Resettle(settings with { NormEpsilonQ32 = settings.NormEpsilonQ32 + 1 }), new(trusted, store)),
-            ("query and key norms claimed, trusted reseal", Resettle(settings with { QkNorm = true }), new(trusted)),
+            ("query and key norms claimed or denied, trusted reseal", Resettle(settings with { QkNorm = !settings.QkNorm }), new(trusted)),
+            ("another head size, trusted reseal", key.Seal(m with { Config = m.Config with { HeadSize = 2 * m.Config.HeadSize } }), new(trusted)),
             ("settings of the other version, trusted reseal", Resettle(settings == ModelSettings.Llama2C ? SyntheticSettingsCheck.Settings : ModelSettings.Llama2C), new(trusted, store)),
             ("stop tokens changed, seal left as it was", good with { Manifest = m with { StopTokens = [.. m.StopTokens, m.Config.VocabSize - 1] } }, new(trusted)),
             ("a stop token outside the vocabulary, trusted reseal", key.Seal(m with { StopTokens = [m.Config.VocabSize] }), new(trusted)),
@@ -387,7 +390,7 @@ public static class Gate4Check
             ("unknown field added", json.Replace("\"format\":", "\"comment\": \"x\", \"format\":")),
             ("unknown format", json.Replace(ManifestFormat.Name(m), "dotproof-manifest/9")),
             ("the other format's name", json.Replace(ManifestFormat.Name(m), ManifestFormat.Version(m) == 1 ? ManifestFormat.Format2 : ManifestFormat.Format)),
-            ("a head size that isn't dim / heads", ManifestFormat.Version(m) == 1
+            ("a head size that isn't the model's", ManifestFormat.Version(m) == 1
                 ? json.Replace("\"seq_len\":", "\"head_size\": 8, \"seq_len\":")
                 : json.Replace($"\"head_size\": {m.Config.HeadSize}", $"\"head_size\": {m.Config.HeadSize * 2}")),
             ("unknown tensor kind", json.Replace("\"kind\": \"gains\"", "\"kind\": \"vector\"")),
@@ -459,7 +462,7 @@ public static class Gate4Check
         }
 
         // A damaged store: the receipt is honest, but the weights it would be checked against are not the signed ones.
-        byte[] victim = m.Tensors[TileLayout.FirstTensorOfLayer(m.Config.Layers - 1) + 7].Tiles[0];
+        byte[] victim = m.Tensors[IndexOf(m, $"layers.{m.Config.Layers - 1}.w2")].Tiles[0];
         MemoryTileStore damaged = store.Clone();
         int length = (int)store.Read(victim, Span<byte>.Empty);
         var bytes = new byte[length];

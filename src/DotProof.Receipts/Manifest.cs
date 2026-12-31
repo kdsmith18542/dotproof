@@ -176,8 +176,8 @@ public static class ManifestFile
         {
             config = config with { Settings = Need(dto.Settings, "settings").Read(Need(dto.Arithmetic, "arithmetic")) };
             stopTokens = Need(dto.StopTokens, "stop_tokens");
-            if (config.Heads <= 0 || cd.HeadSize != config.HeadSize)
-                throw new InvalidDataException($"head_size is {cd.HeadSize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "missing"}; only dim / heads is supported.");
+            if (config.Heads <= 0) throw new InvalidDataException($"heads is {config.Heads}; it must be positive.");
+            config = config with { HeadSize = cd.HeadSize ?? throw new InvalidDataException("The manifest has no head_size.") };
         }
         var tensors = Need(dto.Tensors, "tensors").Select(t => Need(t, "tensor")).Select(t => new TensorTiles(Need(t.Name, "tensor name"), ParseKind(Need(t.Kind, "tensor kind")),
             t.Rows, t.Cols, [.. Need(t.Tiles, "tiles").Select(id => ReceiptFile.Digest(Need(id, "tile id"), "tile id"))])).ToArray();
