@@ -125,7 +125,7 @@ dotproof verify --trust keys/public-key.json --model-dir models --replay steps -
 
 # Recompute random steps from tiles, within a memory budget
 dotproof verify --trust keys/public-key.json --manifest story.manifest.json --tiles tiles --memory 200k \
-  --replay spot story.receipt.json
+  --replay spot tiled.receipt.json
 
 # Check the signatures and the chain only
 dotproof verify --trust keys/public-key.json --replay none story.receipt.json
