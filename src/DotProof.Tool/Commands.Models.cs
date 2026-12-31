@@ -51,9 +51,9 @@ internal sealed partial class Commands
         if (_options.Value("--config") is string configFile)
         {
             HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile));
-            var byteLevel = ByteLevelTokenizer.Parse(tokenizerFile, llama.Config.VocabSize);
+            var tokenizer = HuggingFaceTokenizer.Parse(tokenizerFile, llama.Config.VocabSize);
             using ISafetensors weights = ISafetensors.Open(file);
-            return new FileModel([ReceiptModel.FromHuggingFace(weights, llama.Config, tokenizerFile)], byteLevel.Encode, (_, tokens) => byteLevel.Decode(tokens), llama.StopTokens);
+            return new FileModel([ReceiptModel.FromHuggingFace(weights, llama.Config, tokenizerFile)], text => tokenizer.Encode(text), (_, tokens) => tokenizer.Decode(tokens, atStart: false), llama.StopTokens);
         }
         ReceiptModel model = ReceiptModel.FromFiles(File.ReadAllBytes(file), tokenizerFile);
         return FileModel.Llama2C([model], Tokenizer.Parse(tokenizerFile, model.Model.Config.VocabSize));

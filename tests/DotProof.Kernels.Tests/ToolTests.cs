@@ -27,7 +27,8 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
             (byte[] index, IReadOnlyDictionary<string, byte[]> shards) = SyntheticSafetensors.Shards("F32");
             File.WriteAllBytes(In("model.safetensors.index.json"), index);
             foreach ((string name, byte[] file) in shards) File.WriteAllBytes(In(name), file);
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "byte-level-tokenizer.json"), In("tokenizer.json"));
+            foreach ((string kind, string name) in new[] { ("byte-level", "tokenizer.json"), ("llama3", "llama3.json"), ("block", "llama2.json") })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, kind + "-tokenizer.json"), In(name));
             foreach (string name in new[] { "public-key.json", "receipt.json", "receipt.json.ots", "blocks.txt" })
                 File.Copy(Path.Combine(AppContext.BaseDirectory, "gate3-fixture." + name), In("fixture." + name));
             Ok("keygen --out @keys");
@@ -184,6 +185,18 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Assert.Contains("16-bit activations", _w.Ok($"record --key @keys/signing-key.json {model} --tokens 5,77 --steps 6 --out @hf.receipt.json"));
         _w.Ok($"verify {Trust} {model} @hf.receipt.json");
         Fails(1, "model files", $"verify {Trust} {Files} @hf.receipt.json");
+    }
+
+    [Theory]
+    [InlineData("llama3", 500)]
+    [InlineData("llama2", 1)]
+    public void Other_tokenizers_put_their_start_token_before_the_prompt(string name, int start)
+    {
+        string model = $"--model @model.safetensors --config @config.json --tokenizer @{name}.json";
+        _w.Ok($"record --key @keys/signing-key.json {model} --prompt word --steps 3 --out @{name}.receipt.json");
+        _w.Ok($"verify {Trust} {model} @{name}.receipt.json");
+        Assert.Equal(start, ReceiptFile.Read(File.ReadAllText(_w.In(name + ".receipt.json"))).Chain.Header.PromptTokens[0]);
+        Fails(1, "model files", $"verify {Trust} --model @model.safetensors --config @config.json --tokenizer @tokenizer.json @{name}.receipt.json");
     }
 
     [Fact]

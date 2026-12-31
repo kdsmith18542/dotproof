@@ -55,22 +55,33 @@ dotproof record --key keys/signing-key.json \
 
 See [Accuracy and speed](performance.md) for measurements.
 
-## Hugging Face tokenizer
+## Hugging Face tokenizers
 
-`ByteLevelTokenizer` reads SmolLM2's `tokenizer.json` and gives the same token ids as Hugging Face's tokenizers library.
+`HuggingFaceTokenizer` reads a model's `tokenizer.json` and gives the same token ids as Hugging Face's tokenizers library.
 
 ```csharp
-ByteLevelTokenizer tokenizer = ByteLevelTokenizer.Parse(File.ReadAllBytes("tokenizer.json"), llama.Config.VocabSize);
-int[] prompt = tokenizer.Encode("Gravity is");   // no start token is added
+HuggingFaceTokenizer tokenizer = HuggingFaceTokenizer.Parse(File.ReadAllBytes("tokenizer.json"), llama.Config.VocabSize);
+int[] prompt = tokenizer.Encode("Gravity is");
 string text = tokenizer.Decode(prompt);          // special tokens are left out by default
 ```
 
+It supports three kinds of file. Anything else is refused.
+
+| Kind | Used by | Start token |
+| --- | --- | --- |
+| Digits and GPT-2's pattern | SmolLM, SmolLM2 | none |
+| Llama 3's pattern | Llama 3 and models based on it | `<\|begin_of_text\|>` |
+| SentencePiece, converted | Llama 2, TinyLlama, Code Llama, Yi | `<s>`, except Yi |
+
+A tokenizer that loads doesn't mean the model does: Llama 3.1 and later use scaled rotary embeddings, which DotProof refuses.
+
+- **Start token.** If the file adds a start token, `Encode` does too, as Hugging Face's library does by default. For text that already has one, pass `addSpecial: false`.
 - **Special tokens in text.** A special token written in the text becomes its own id, as in Hugging Face's library. Take care with text from people you don't trust.
 - **Characters without a token.** SmolLM2's vocabulary has no token for six control characters (U+0004, U+0006, U+0013, U+0014, U+0016 and U+001D) or for anything in Unicode planes 4 to 11. DotProof refuses text that contains them. Hugging Face's library drops them silently.
 - **Unicode version.** On .NET 10 and .NET 11, characters are classified as in tokenizers 0.22.1. Other versions of that library can differ on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
-- **Other tokenizers.** DotProof refuses a file that asks for anything else, such as a normalizer, another way of splitting, dropout or an unknown token.
+- **Other settings.** DotProof refuses a file that asks for anything else, such as Unicode normalization, another way of splitting, or dropout.
 
-With SmolLM2's own `tokenizer.json`, both libraries gave the same ids on a comparison of 38,843 texts (about a million tokens).
+With the published files of SmolLM2, Llama 2, Llama 3, TinyLlama and Yi, both libraries gave the same ids on about 13,900 texts each (roughly half a million tokens), many of them random mixes of spaces, line breaks, digits, special tokens and rare characters.
 
 ## Model settings
 

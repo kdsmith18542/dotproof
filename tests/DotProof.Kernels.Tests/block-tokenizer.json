@@ -1,0 +1,1447 @@
+{
+ "version": "1.0",
+ "truncation": null,
+ "padding": null,
+ "added_tokens": [
+  {
+   "id": 0,
+   "content": "<unk>",
+   "single_word": false,
+   "lstrip": false,
+   "rstrip": false,
+   "normalized": false,
+   "special": true
+  },
+  {
+   "id": 1,
+   "content": "<s>",
+   "single_word": false,
+   "lstrip": false,
+   "rstrip": false,
+   "normalized": false,
+   "special": true
+  },
+  {
+   "id": 2,
+   "content": "</s>",
+   "single_word": false,
+   "lstrip": false,
+   "rstrip": false,
+   "normalized": false,
+   "special": true
+  },
+  {
+   "id": 511,
+   "content": "[n]",
+   "single_word": false,
+   "lstrip": false,
+   "rstrip": false,
+   "normalized": true,
+   "special": false
+  }
+ ],
+ "normalizer": {
+  "type": "Sequence",
+  "normalizers": [
+   {
+    "type": "Prepend",
+    "prepend": "\u2581"
+   },
+   {
+    "type": "Replace",
+    "pattern": {
+     "String": " "
+    },
+    "content": "\u2581"
+   }
+  ]
+ },
+ "pre_tokenizer": null,
+ "post_processor": {
+  "type": "TemplateProcessing",
+  "single": [
+   {
+    "SpecialToken": {
+     "id": "<s>",
+     "type_id": 0
+    }
+   },
+   {
+    "Sequence": {
+     "id": "A",
+     "type_id": 0
+    }
+   }
+  ],
+  "pair": [
+   {
+    "SpecialToken": {
+     "id": "<s>",
+     "type_id": 0
+    }
+   },
+   {
+    "Sequence": {
+     "id": "A",
+     "type_id": 0
+    }
+   },
+   {
+    "SpecialToken": {
+     "id": "<s>",
+     "type_id": 1
+    }
+   },
+   {
+    "Sequence": {
+     "id": "B",
+     "type_id": 1
+    }
+   }
+  ],
+  "special_tokens": {
+   "<s>": {
+    "id": "<s>",
+    "ids": [
+     1
+    ],
+    "tokens": [
+     "<s>"
+    ]
+   }
+  }
+ },
+ "decoder": {
+  "type": "Sequence",
+  "decoders": [
+   {
+    "type": "Replace",
+    "pattern": {
+     "String": "\u2581"
+    },
+    "content": " "
+   },
+   {
+    "type": "ByteFallback"
+   },
+   {
+    "type": "Fuse"
+   },
+   {
+    "type": "Strip",
+    "content": " ",
+    "start": 1,
+    "stop": 0
+   }
+  ]
+ },
+ "model": {
+  "type": "BPE",
+  "dropout": null,
+  "unk_token": "<unk>",
+  "continuing_subword_prefix": null,
+  "end_of_word_suffix": null,
+  "fuse_unk": true,
+  "byte_fallback": true,
+  "ignore_merges": false,
+  "vocab": {
+   "<unk>": 0,
+   "<s>": 1,
+   "</s>": 2,
+   "<0x00>": 3,
+   "<0x01>": 4,
+   "<0x02>": 5,
+   "<0x03>": 6,
+   "<0x04>": 7,
+   "<0x05>": 8,
+   "<0x06>": 9,
+   "<0x07>": 10,
+   "<0x08>": 11,
+   "<0x09>": 12,
+   "<0x0A>": 13,
+   "<0x0B>": 14,
+   "<0x0C>": 15,
+   "<0x0D>": 16,
+   "<0x0E>": 17,
+   "<0x0F>": 18,
+   "<0x10>": 19,
+   "<0x11>": 20,
+   "<0x12>": 21,
+   "<0x13>": 22,
+   "<0x14>": 23,
+   "<0x15>": 24,
+   "<0x16>": 25,
+   "<0x17>": 26,
+   "<0x18>": 27,
+   "<0x19>": 28,
+   "<0x1A>": 29,
+   "<0x1B>": 30,
+   "<0x1C>": 31,
+   "<0x1D>": 32,
+   "<0x1E>": 33,
+   "<0x1F>": 34,
+   "<0x20>": 35,
+   "<0x21>": 36,
+   "<0x22>": 37,
+   "<0x23>": 38,
+   "<0x24>": 39,
+   "<0x25>": 40,
+   "<0x26>": 41,
+   "<0x27>": 42,
+   "<0x28>": 43,
+   "<0x29>": 44,
+   "<0x2A>": 45,
+   "<0x2B>": 46,
+   "<0x2C>": 47,
+   "<0x2D>": 48,
+   "<0x2E>": 49,
+   "<0x2F>": 50,
+   "<0x30>": 51,
+   "<0x31>": 52,
+   "<0x32>": 53,
+   "<0x33>": 54,
+   "<0x34>": 55,
+   "<0x35>": 56,
+   "<0x36>": 57,
+   "<0x37>": 58,
+   "<0x38>": 59,
+   "<0x39>": 60,
+   "<0x3A>": 61,
+   "<0x3B>": 62,
+   "<0x3C>": 63,
+   "<0x3D>": 64,
+   "<0x3E>": 65,
+   "<0x3F>": 66,
+   "<0x40>": 67,
+   "<0x41>": 68,
+   "<0x42>": 69,
+   "<0x43>": 70,
+   "<0x44>": 71,
+   "<0x45>": 72,
+   "<0x46>": 73,
+   "<0x47>": 74,
+   "<0x48>": 75,
+   "<0x49>": 76,
+   "<0x4A>": 77,
+   "<0x4B>": 78,
+   "<0x4C>": 79,
+   "<0x4D>": 80,
+   "<0x4E>": 81,
+   "<0x4F>": 82,
+   "<0x50>": 83,
+   "<0x51>": 84,
+   "<0x52>": 85,
+   "<0x53>": 86,
+   "<0x54>": 87,
+   "<0x55>": 88,
+   "<0x56>": 89,
+   "<0x57>": 90,
+   "<0x58>": 91,
+   "<0x59>": 92,
+   "<0x5A>": 93,
+   "<0x5B>": 94,
+   "<0x5C>": 95,
+   "<0x5D>": 96,
+   "<0x5E>": 97,
+   "<0x5F>": 98,
+   "<0x60>": 99,
+   "<0x61>": 100,
+   "<0x62>": 101,
+   "<0x63>": 102,
+   "<0x64>": 103,
+   "<0x65>": 104,
+   "<0x66>": 105,
+   "<0x67>": 106,
+   "<0x68>": 107,
+   "<0x69>": 108,
+   "<0x6A>": 109,
+   "<0x6B>": 110,
+   "<0x6C>": 111,
+   "<0x6D>": 112,
+   "<0x6E>": 113,
+   "<0x6F>": 114,
+   "<0x70>": 115,
+   "<0x71>": 116,
+   "<0x72>": 117,
+   "<0x73>": 118,
+   "<0x74>": 119,
+   "<0x75>": 120,
+   "<0x76>": 121,
+   "<0x77>": 122,
+   "<0x78>": 123,
+   "<0x79>": 124,
+   "<0x7A>": 125,
+   "<0x7B>": 126,
+   "<0x7C>": 127,
+   "<0x7D>": 128,
+   "<0x7E>": 129,
+   "<0x7F>": 130,
+   "<0x80>": 131,
+   "<0x81>": 132,
+   "<0x82>": 133,
+   "<0x83>": 134,
+   "<0x84>": 135,
+   "<0x85>": 136,
+   "<0x86>": 137,
+   "<0x87>": 138,
+   "<0x88>": 139,
+   "<0x89>": 140,
+   "<0x8A>": 141,
+   "<0x8B>": 142,
+   "<0x8C>": 143,
+   "<0x8D>": 144,
+   "<0x8E>": 145,
+   "<0x8F>": 146,
+   "<0x90>": 147,
+   "<0x91>": 148,
+   "<0x92>": 149,
+   "<0x93>": 150,
+   "<0x94>": 151,
+   "<0x95>": 152,
+   "<0x96>": 153,
+   "<0x97>": 154,
+   "<0x98>": 155,
+   "<0x99>": 156,
+   "<0x9A>": 157,
+   "<0x9B>": 158,
+   "<0x9C>": 159,
+   "<0x9D>": 160,
+   "<0x9E>": 161,
+   "<0x9F>": 162,
+   "<0xA0>": 163,
+   "<0xA1>": 164,
+   "<0xA2>": 165,
+   "<0xA3>": 166,
+   "<0xA4>": 167,
+   "<0xA5>": 168,
+   "<0xA6>": 169,
+   "<0xA7>": 170,
+   "<0xA8>": 171,
+   "<0xA9>": 172,
+   "<0xAA>": 173,
+   "<0xAB>": 174,
+   "<0xAC>": 175,
+   "<0xAD>": 176,
+   "<0xAE>": 177,
+   "<0xAF>": 178,
+   "<0xB0>": 179,
+   "<0xB1>": 180,
+   "<0xB2>": 181,
+   "<0xB3>": 182,
+   "<0xB4>": 183,
+   "<0xB5>": 184,
+   "<0xB6>": 185,
+   "<0xB7>": 186,
+   "<0xB8>": 187,
+   "<0xB9>": 188,
+   "<0xBA>": 189,
+   "<0xBB>": 190,
+   "<0xBC>": 191,
+   "<0xBD>": 192,
+   "<0xBE>": 193,
+   "<0xBF>": 194,
+   "<0xC0>": 195,
+   "<0xC1>": 196,
+   "<0xC2>": 197,
+   "<0xC3>": 198,
+   "<0xC4>": 199,
+   "<0xC5>": 200,
+   "<0xC6>": 201,
+   "<0xC7>": 202,
+   "<0xC8>": 203,
+   "<0xC9>": 204,
+   "<0xCA>": 205,
+   "<0xCB>": 206,
+   "<0xCC>": 207,
+   "<0xCD>": 208,
+   "<0xCE>": 209,
+   "<0xCF>": 210,
+   "<0xD0>": 211,
+   "<0xD1>": 212,
+   "<0xD2>": 213,
+   "<0xD3>": 214,
+   "<0xD4>": 215,
+   "<0xD5>": 216,
+   "<0xD6>": 217,
+   "<0xD7>": 218,
+   "<0xD8>": 219,
+   "<0xD9>": 220,
+   "<0xDA>": 221,
+   "<0xDB>": 222,
+   "<0xDC>": 223,
+   "<0xDD>": 224,
+   "<0xDE>": 225,
+   "<0xDF>": 226,
+   "<0xE0>": 227,
+   "<0xE1>": 228,
+   "<0xE2>": 229,
+   "<0xE3>": 230,
+   "<0xE4>": 231,
+   "<0xE5>": 232,
+   "<0xE6>": 233,
+   "<0xE7>": 234,
+   "<0xE8>": 235,
+   "<0xE9>": 236,
+   "<0xEA>": 237,
+   "<0xEB>": 238,
+   "<0xEC>": 239,
+   "<0xED>": 240,
+   "<0xEE>": 241,
+   "<0xEF>": 242,
+   "<0xF0>": 243,
+   "<0xF1>": 244,
+   "<0xF2>": 245,
+   "<0xF3>": 246,
+   "<0xF4>": 247,
+   "<0xF5>": 248,
+   "<0xF6>": 249,
+   "<0xF7>": 250,
+   "<0xF8>": 251,
+   "<0xF9>": 252,
+   "<0xFA>": 253,
+   "<0xFB>": 254,
+   "<0xFC>": 255,
+   "<0xFD>": 256,
+   "<0xFE>": 257,
+   "<0xFF>": 258,
+   "!": 259,
+   "'": 260,
+   "(": 261,
+   ")": 262,
+   ",": 263,
+   "-": 264,
+   ".": 265,
+   "/": 266,
+   "0": 267,
+   "1": 268,
+   "2": 269,
+   "3": 270,
+   "4": 271,
+   "5": 272,
+   "6": 273,
+   "7": 274,
+   "9": 275,
+   "=": 276,
+   ">": 277,
+   "H": 278,
+   "I": 279,
+   "L": 280,
+   "N": 281,
+   "O": 282,
+   "S": 283,
+   "T": 284,
+   "[": 285,
+   "]": 286,
+   "_": 287,
+   "a": 288,
+   "b": 289,
+   "c": 290,
+   "d": 291,
+   "e": 292,
+   "f": 293,
+   "g": 294,
+   "h": 295,
+   "i": 296,
+   "j": 297,
+   "k": 298,
+   "l": 299,
+   "m": 300,
+   "n": 301,
+   "o": 302,
+   "p": 303,
+   "q": 304,
+   "r": 305,
+   "s": 306,
+   "t": 307,
+   "u": 308,
+   "v": 309,
+   "w": 310,
+   "x": 311,
+   "y": 312,
+   "z": 313,
+   "\u2581": 314,
+   "aa": 315,
+   "aaaa": 316,
+   "ab": 317,
+   "abab": 318,
+   "aaaaaaaa": 319,
+   "==": 320,
+   "abababab": 321,
+   "aaaaaaaaaaaaaaaa": 322,
+   "====": 323,
+   "abababababababab": 324,
+   "th": 325,
+   "\u2581th": 326,
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 327,
+   "========": 328,
+   "\u2581w": 329,
+   "\u2581x": 330,
+   "abababababababababababababababab": 331,
+   "\u2581the": 332,
+   "\u25811": 333,
+   "\u2581a": 334,
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 335,
+   "================": 336,
+   "\u2581wo": 337,
+   "\u2581'": 338,
+   "is": 339,
+   "ve": 340,
+   "abababababababababababababababababababababababababababababababab": 341,
+   "..": 342,
+   "23": 343,
+   "[n": 344,
+   "br": 345,
+   "ld": 346,
+   "re": 347,
+   "\u2581f": 348,
+   "\u2581h": 349,
+   "\u2581o": 350,
+   "\u2581y": 351,
+   "\u2581they": 352,
+   "\u2581wor": 353,
+   "[n]": 511,
+   "'s": 355,
+   "at": 356,
+   "ave": 357,
+   "er": 358,
+   "ebr": 359,
+   "it": 360,
+   "ith": 361,
+   "nd": 362,
+   "om": 363,
+   "ou": 364,
+   "rom": 365,
+   "uld": 366,
+   "zebr": 367,
+   "\u2581ab": 368,
+   "\u2581[n]": 369,
+   "\u2581zebr": 370,
+   "ther": 371,
+   "\u2581this": 372,
+   "\u2581that": 373,
+   "\u2581with": 374,
+   "\u2581there": 375,
+   "\u2581123": 376,
+   "\u2581and": 377,
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 378,
+   "================================": 379,
+   "\u2581would": 380,
+   "\u2581from": 381,
+   "\u2581have": 382,
+   "\u2581other": 383,
+   "\u2581word": 384,
+   "out": 385,
+   "\u2581about": 386,
+   "\u2581zebra": 387,
+   "56": 388,
+   "I'": 389,
+   "__": 390,
+   "ce": 391,
+   "do": 392,
+   "e'": 393,
+   "in": 394,
+   "la": 395,
+   "ll": 396,
+   "\u2581O": 397,
+   "\u2581..": 398,
+   "\u2581it": 399,
+   "\u2581I'": 400,
+   "\u2581do": 401,
+   "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab": 402,
+   "\u25811234": 403,
+   "567": 404,
+   "\u2581...": 405,
+   "!!": 406,
+   "'N": 407,
+   "'t": 408,
+   "'re": 409,
+   "()": 410,
+   "--": 411,
+   ".1": 412,
+   "//": 413,
+   "0x": 414,
+   "15": 415,
+   "1b": 416,
+   "2c": 417,
+   "3.1": 418,
+   "42": 419,
+   "415": 420,
+   "=>": 421,
+   "He": 422,
+   "LL": 423,
+   "Th": 424,
+   "_b": 425,
+   "ad": 426,
+   "ace": 427,
+   "ck": 428,
+   "ei": 429,
+   "ead": 430,
+   "fla": 431,
+   "g.": 432,
+   "im": 433,
+   "ick": 434,
+   "ju": 435,
+   "lead": 436,
+   "mp": 437,
+   "nce": 438,
+   "n't": 439,
+   "o,": 440,
+   "on": 441,
+   "ow": 442,
+   "ox": 443,
+   "pace": 444,
+   "pon": 445,
+   "qu": 446,
+   "space": 447,
+   "tis": 448,
+   "tim": 449,
+   "upon": 450,
+   "v2": 451,
+   "zy": 452,
+   "\u2581b": 453,
+   "\u2581is": 454,
+   "\u258123": 455,
+   "\u2581br": 456,
+   "\u2581aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 457,
+   "\u2581================================": 458,
+   "\u2581__": 459,
+   "\u2581la": 460,
+   "\u2581abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab": 461,
+   "\u2581567": 462,
+   "\u2581!!": 463,
+   "\u2581()": 464,
+   "\u2581--": 465,
+   "\u2581//": 466,
+   "\u25813.1": 467,
+   "\u258142": 468,
+   "\u2581=>": 469,
+   "\u2581He": 470,
+   "\u2581Th": 471,
+   "\u2581ju": 472,
+   "\u2581lead": 473,
+   "\u2581qu": 474,
+   "\u2581space": 475,
+   "\u2581tim": 476,
+   "\u2581upon": 477,
+   "\u2581v2": 478,
+   "aaaaaaaaaaaa": 479,
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 480,
+   "\u2581we'": 481,
+   "\u2581x!": 482,
+   "\u2581x's": 483,
+   "\u258112": 484,
+   "\u258110x": 485,
+   "\u2581a[n]": 486,
+   "\u2581a1b": 487,
+   "\u2581a_b": 488,
+   "\u2581'S": 489,
+   "\u2581's": 490,
+   "\u2581''s": 491,
+   "\u2581'LL": 492,
+   "\u2581'tis": 493,
+   "ver": 494,
+   "abababababababababababababababababababababababababababababababababababab": 495,
+   "ld!": 496,
+   "\u2581fox": 497,
+   "\u2581he'": 498,
+   "\u2581over": 499,
+   "\u2581they're": 500,
+   "\u2581world!": 501,
+   "it__": 502,
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 503,
+   "=================================": 504,
+   "\u2581zebras": 505,
+   "ing": 506,
+   "init__": 507,
+   "llo,": 508,
+   "\u2581O'N": 509,
+   "\u2581Once": 510
+  },
+  "merges": [
+   [
+    "a",
+    "a"
+   ],
+   [
+    "aa",
+    "aa"
+   ],
+   [
+    "a",
+    "b"
+   ],
+   [
+    "ab",
+    "ab"
+   ],
+   [
+    "aaaa",
+    "aaaa"
+   ],
+   [
+    "=",
+    "="
+   ],
+   [
+    "abab",
+    "abab"
+   ],
+   [
+    "aaaaaaaa",
+    "aaaaaaaa"
+   ],
+   [
+    "==",
+    "=="
+   ],
+   [
+    "abababab",
+    "abababab"
+   ],
+   [
+    "t",
+    "h"
+   ],
+   [
+    "\u2581",
+    "th"
+   ],
+   [
+    "aaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaa"
+   ],
+   [
+    "====",
+    "===="
+   ],
+   [
+    "\u2581",
+    "w"
+   ],
+   [
+    "\u2581",
+    "x"
+   ],
+   [
+    "abababababababab",
+    "abababababababab"
+   ],
+   [
+    "\u2581th",
+    "e"
+   ],
+   [
+    "\u2581",
+    "1"
+   ],
+   [
+    "\u2581",
+    "a"
+   ],
+   [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   [
+    "========",
+    "========"
+   ],
+   [
+    "\u2581w",
+    "o"
+   ],
+   [
+    "\u2581",
+    "'"
+   ],
+   [
+    "i",
+    "s"
+   ],
+   [
+    "v",
+    "e"
+   ],
+   [
+    "abababababababababababababababab",
+    "abababababababababababababababab"
+   ],
+   [
+    ".",
+    "."
+   ],
+   [
+    "2",
+    "3"
+   ],
+   [
+    "[",
+    "n"
+   ],
+   [
+    "b",
+    "r"
+   ],
+   [
+    "l",
+    "d"
+   ],
+   [
+    "r",
+    "e"
+   ],
+   [
+    "\u2581",
+    "f"
+   ],
+   [
+    "\u2581",
+    "h"
+   ],
+   [
+    "\u2581",
+    "o"
+   ],
+   [
+    "\u2581",
+    "y"
+   ],
+   [
+    "\u2581the",
+    "y"
+   ],
+   [
+    "\u2581wo",
+    "r"
+   ],
+   [
+    "[n",
+    "]"
+   ],
+   [
+    "'",
+    "s"
+   ],
+   [
+    "a",
+    "t"
+   ],
+   [
+    "a",
+    "ve"
+   ],
+   [
+    "e",
+    "r"
+   ],
+   [
+    "e",
+    "br"
+   ],
+   [
+    "i",
+    "t"
+   ],
+   [
+    "i",
+    "th"
+   ],
+   [
+    "n",
+    "d"
+   ],
+   [
+    "o",
+    "m"
+   ],
+   [
+    "o",
+    "u"
+   ],
+   [
+    "r",
+    "om"
+   ],
+   [
+    "u",
+    "ld"
+   ],
+   [
+    "z",
+    "ebr"
+   ],
+   [
+    "\u2581",
+    "ab"
+   ],
+   [
+    "\u2581",
+    "[n]"
+   ],
+   [
+    "\u2581",
+    "zebr"
+   ],
+   [
+    "th",
+    "er"
+   ],
+   [
+    "\u2581th",
+    "is"
+   ],
+   [
+    "\u2581th",
+    "at"
+   ],
+   [
+    "\u2581w",
+    "ith"
+   ],
+   [
+    "\u2581the",
+    "re"
+   ],
+   [
+    "\u25811",
+    "23"
+   ],
+   [
+    "\u2581a",
+    "nd"
+   ],
+   [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   [
+    "================",
+    "================"
+   ],
+   [
+    "\u2581wo",
+    "uld"
+   ],
+   [
+    "\u2581f",
+    "rom"
+   ],
+   [
+    "\u2581h",
+    "ave"
+   ],
+   [
+    "\u2581o",
+    "ther"
+   ],
+   [
+    "\u2581wor",
+    "d"
+   ],
+   [
+    "ou",
+    "t"
+   ],
+   [
+    "\u2581ab",
+    "out"
+   ],
+   [
+    "\u2581zebr",
+    "a"
+   ],
+   [
+    "5",
+    "6"
+   ],
+   [
+    "I",
+    "'"
+   ],
+   [
+    "_",
+    "_"
+   ],
+   [
+    "c",
+    "e"
+   ],
+   [
+    "d",
+    "o"
+   ],
+   [
+    "e",
+    "'"
+   ],
+   [
+    "i",
+    "n"
+   ],
+   [
+    "l",
+    "a"
+   ],
+   [
+    "l",
+    "l"
+   ],
+   [
+    "\u2581",
+    "O"
+   ],
+   [
+    "\u2581",
+    ".."
+   ],
+   [
+    "\u2581",
+    "it"
+   ],
+   [
+    "\u2581",
+    "I'"
+   ],
+   [
+    "\u2581",
+    "do"
+   ],
+   [
+    "abababababababababababababababababababababababababababababababab",
+    "abababababababababababababababababababababababababababababababab"
+   ],
+   [
+    "\u2581123",
+    "4"
+   ],
+   [
+    "56",
+    "7"
+   ],
+   [
+    "\u2581..",
+    "."
+   ],
+   [
+    "!",
+    "!"
+   ],
+   [
+    "'",
+    "N"
+   ],
+   [
+    "'",
+    "t"
+   ],
+   [
+    "'",
+    "re"
+   ],
+   [
+    "(",
+    ")"
+   ],
+   [
+    "-",
+    "-"
+   ],
+   [
+    ".",
+    "1"
+   ],
+   [
+    "/",
+    "/"
+   ],
+   [
+    "0",
+    "x"
+   ],
+   [
+    "1",
+    "5"
+   ],
+   [
+    "1",
+    "b"
+   ],
+   [
+    "2",
+    "c"
+   ],
+   [
+    "3",
+    ".1"
+   ],
+   [
+    "4",
+    "2"
+   ],
+   [
+    "4",
+    "15"
+   ],
+   [
+    "=",
+    ">"
+   ],
+   [
+    "H",
+    "e"
+   ],
+   [
+    "L",
+    "L"
+   ],
+   [
+    "T",
+    "h"
+   ],
+   [
+    "_",
+    "b"
+   ],
+   [
+    "a",
+    "d"
+   ],
+   [
+    "a",
+    "ce"
+   ],
+   [
+    "c",
+    "k"
+   ],
+   [
+    "e",
+    "i"
+   ],
+   [
+    "e",
+    "ad"
+   ],
+   [
+    "f",
+    "la"
+   ],
+   [
+    "g",
+    "."
+   ],
+   [
+    "i",
+    "m"
+   ],
+   [
+    "i",
+    "ck"
+   ],
+   [
+    "j",
+    "u"
+   ],
+   [
+    "l",
+    "ead"
+   ],
+   [
+    "m",
+    "p"
+   ],
+   [
+    "n",
+    "ce"
+   ],
+   [
+    "n",
+    "'t"
+   ],
+   [
+    "o",
+    ","
+   ],
+   [
+    "o",
+    "n"
+   ],
+   [
+    "o",
+    "w"
+   ],
+   [
+    "o",
+    "x"
+   ],
+   [
+    "p",
+    "ace"
+   ],
+   [
+    "p",
+    "on"
+   ],
+   [
+    "q",
+    "u"
+   ],
+   [
+    "s",
+    "pace"
+   ],
+   [
+    "t",
+    "is"
+   ],
+   [
+    "t",
+    "im"
+   ],
+   [
+    "u",
+    "pon"
+   ],
+   [
+    "v",
+    "2"
+   ],
+   [
+    "z",
+    "y"
+   ],
+   [
+    "\u2581",
+    "b"
+   ],
+   [
+    "\u2581",
+    "is"
+   ],
+   [
+    "\u2581",
+    "23"
+   ],
+   [
+    "\u2581",
+    "br"
+   ],
+   [
+    "\u2581",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   [
+    "\u2581",
+    "================================"
+   ],
+   [
+    "\u2581",
+    "__"
+   ],
+   [
+    "\u2581",
+    "la"
+   ],
+   [
+    "\u2581",
+    "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+   ],
+   [
+    "\u2581",
+    "567"
+   ],
+   [
+    "\u2581",
+    "!!"
+   ],
+   [
+    "\u2581",
+    "()"
+   ],
+   [
+    "\u2581",
+    "--"
+   ],
+   [
+    "\u2581",
+    "//"
+   ],
+   [
+    "\u2581",
+    "3.1"
+   ],
+   [
+    "\u2581",
+    "42"
+   ],
+   [
+    "\u2581",
+    "=>"
+   ],
+   [
+    "\u2581",
+    "He"
+   ],
+   [
+    "\u2581",
+    "Th"
+   ],
+   [
+    "\u2581",
+    "ju"
+   ],
+   [
+    "\u2581",
+    "lead"
+   ],
+   [
+    "\u2581",
+    "qu"
+   ],
+   [
+    "\u2581",
+    "space"
+   ],
+   [
+    "\u2581",
+    "tim"
+   ],
+   [
+    "\u2581",
+    "upon"
+   ],
+   [
+    "\u2581",
+    "v2"
+   ],
+   [
+    "aaaaaaaa",
+    "aaaa"
+   ],
+   [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaa"
+   ],
+   [
+    "\u2581w",
+    "e'"
+   ],
+   [
+    "\u2581x",
+    "!"
+   ],
+   [
+    "\u2581x",
+    "'s"
+   ],
+   [
+    "\u25811",
+    "2"
+   ],
+   [
+    "\u25811",
+    "0x"
+   ],
+   [
+    "\u2581a",
+    "[n]"
+   ],
+   [
+    "\u2581a",
+    "1b"
+   ],
+   [
+    "\u2581a",
+    "_b"
+   ],
+   [
+    "\u2581'",
+    "S"
+   ],
+   [
+    "\u2581'",
+    "s"
+   ],
+   [
+    "\u2581'",
+    "'s"
+   ],
+   [
+    "\u2581'",
+    "LL"
+   ],
+   [
+    "\u2581'",
+    "tis"
+   ],
+   [
+    "ve",
+    "r"
+   ],
+   [
+    "abababababababababababababababababababababababababababababababab",
+    "abababab"
+   ],
+   [
+    "ld",
+    "!"
+   ],
+   [
+    "\u2581f",
+    "ox"
+   ],
+   [
+    "\u2581h",
+    "e'"
+   ],
+   [
+    "\u2581o",
+    "ver"
+   ],
+   [
+    "\u2581they",
+    "'re"
+   ],
+   [
+    "\u2581wor",
+    "ld!"
+   ],
+   [
+    "it",
+    "__"
+   ],
+   [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   [
+    "================================",
+    "="
+   ],
+   [
+    "\u2581zebra",
+    "s"
+   ],
+   [
+    "in",
+    "g"
+   ],
+   [
+    "in",
+    "it__"
+   ],
+   [
+    "ll",
+    "o,"
+   ],
+   [
+    "\u2581O",
+    "'N"
+   ],
+   [
+    "\u2581O",
+    "nce"
+   ]
+  ]
+ }
+}

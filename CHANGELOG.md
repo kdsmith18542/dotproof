@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Hugging Face models with weights split over several `.safetensors` files can be used: pass `model.safetensors.index.json` as `--model`, or open it with `ISafetensors.Open`.
+- The tokenizers of Llama 2, TinyLlama, Code Llama, Yi and Llama 3 are supported, besides SmolLM2's. `ByteLevelTokenizer` is now called `HuggingFaceTokenizer`.
 
 ## 0.1.0-preview.1
 

@@ -283,11 +283,11 @@ static int RunHuggingFace(string modelFile, string configFile, int activationBit
         Console.WriteLine($"Quantized in {sw.Elapsed.TotalSeconds:F1} s, SHA-256 {model.Sha256()}");
         if (tokenizerFile is null) return 0;
 
-        var tok = ByteLevelTokenizer.Parse(File.ReadAllBytes(tokenizerFile), c.VocabSize);
+        var tok = HuggingFaceTokenizer.Parse(File.ReadAllBytes(tokenizerFile), c.VocabSize);
         int[] promptTokens = tok.Encode(prompt);
         if (promptTokens.Length == 0) throw new ArgumentException("The prompt is empty, and this tokenizer adds no start token.");
         (GenerationResult result, int failures) = RunPaths(model, promptTokens, steps, llama.StopTokens);
-        Console.WriteLine($"text: {tok.Decode(result.Tokens)}");
+        Console.WriteLine($"text: {tok.Decode(result.Tokens, atStart: false)}");
         if (compare > 0) CompareFloat(n => FloatReference.FromSafetensors(file, c, n, Environment.ProcessorCount), model, prompt, promptTokens, llama.StopTokens, compare);
         return failures == 0 ? 0 : 1;
     }
