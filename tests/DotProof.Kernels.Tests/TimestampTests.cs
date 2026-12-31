@@ -209,20 +209,106 @@ public class TimestampTests
         Assert.False(new BitcoinHeader(header).HasWork(0));
     }
 
+    // Starts a web server on this machine, on the first of a few ports that is free.
+    private static (HttpListener Server, string Url) Listen()
+    {
+        for (int port = 23117; ; port += 7)
+        {
+            string url = $"http://localhost:{port}";
+            var server = new HttpListener(); // a new one each time: one that fails to start can't be used again
+            server.Prefixes.Add(url + "/");
+            try { server.Start(); return (server, url); }
+            catch (HttpListenerException) when (port < 23400) { }
+        }
+    }
+
+    [Fact]
+    public void A_test_calendar_moves_on_from_a_port_that_is_taken()
+    {
+        (HttpListener first, string url) = Listen();
+        using (first)
+        {
+            (HttpListener second, string other) = Listen();
+            using (second) Assert.NotEqual(url, other);
+        }
+    }
+
+    [Fact]
+    public void Upgrade_sends_each_request_once_and_only_so_many_for_a_file()
+    {
+        (HttpListener server, string url) = Listen();
+        using HttpListener _ = server;
+        var asked = new List<string>();
+        var serving = new Thread(() =>
+        {
+            while (true)
+            {
+                HttpListenerContext c;
+                try { c = server.GetContext(); }
+                catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException) { return; }
+                string path = c.Request.Url!.AbsolutePath;
+                asked.Add(path);
+                c.Response.StatusCode = 404;
+                c.Response.Close();
+                if (path == "/last/digest") return;
+            }
+        }) { IsBackground = true };
+        serving.Start();
+
+        var log = new List<string>();
+        using (var calendars = new Calendars([url]))
+        {
+            // The same calendar and value twice: the address with and without a slash.
+            var twice = new OtsNode(new byte[32]);
+            twice.Add(OtsAttestation.Pending(url));
+            twice.Add(OtsAttestation.Pending(url + "/"));
+            Assert.False(calendars.Upgrade(new OtsProof(twice), log.Add));
+            Assert.Single(asked);
+
+            var many = new OtsNode(new byte[32]);
+            for (int i = 0; i < 500; i++) many.Then(OtsOp.Append([(byte)i, (byte)(i >> 8)])).Add(OtsAttestation.Pending(url));
+            asked.Clear();
+            Assert.False(calendars.Upgrade(new OtsProof(many), log.Add));
+            Assert.Equal(32, asked.Count);
+            Assert.Equal(32, asked.Distinct().Count());
+            Assert.Contains(log, l => l.Contains("468 more"));
+        }
+        using (var last = new Calendars([url + "/last"])) Assert.Throws<IOException>(() => last.Stamp(new byte[32], log.Add));
+        Assert.True(serving.Join(TimeSpan.FromSeconds(30)));
+        server.Stop();
+    }
+
+    [Fact]
+    public void Upgrade_asks_the_calendars_the_user_names_first()
+    {
+        // Nothing is sent here.
+        const string own = "https://calendar.example.org", known = "https://alice.btc.calendar.opentimestamps.org";
+        var root = new OtsNode(new byte[32]);
+        for (int i = 0; i < 40; i++) root.Then(OtsOp.Append([(byte)i])).Add(OtsAttestation.Pending(known));
+        root.Then(OtsOp.Append([99])).Add(OtsAttestation.Pending(own));
+        root.Then(OtsOp.Append([100])).Add(OtsAttestation.Pending("https://elsewhere.example.org"));
+        var proof = new OtsProof(root);
+
+        var log = new List<string>();
+        using (var usual = new Calendars([])) Assert.All(usual.Requests(proof, log.Add), r => Assert.Equal(known, r.Calendar));
+        Assert.Contains(log, l => l.Contains($"{own}: not asked"));
+        using var named = new Calendars([own]);
+        log.Clear();
+        List<(OtsNode Node, string Calendar)> requests = named.Requests(proof, log.Add);
+        Assert.Equal(32, requests.Count);
+        Assert.Equal(own, requests[0].Calendar);
+        Assert.All(requests.Skip(1), r => Assert.Equal(known, r.Calendar));
+        Assert.Equal(2, log.Count);
+        Assert.Contains("https://elsewhere.example.org: not asked", log[0]);
+        Assert.Contains("9 more", log[1]);
+    }
+
     [Fact]
     public void Stamp_and_upgrade_talk_to_a_calendar()
     {
         // A calendar on this machine that answers as OpenTimestamps' server does: a promise first, the rest once it is in a block.
-        using var server = new HttpListener();
-        string url = "";
-        for (int port = 23117; ; port += 7)
-        {
-            url = $"http://localhost:{port}";
-            server.Prefixes.Clear();
-            server.Prefixes.Add(url + "/");
-            try { server.Start(); break; }
-            catch (HttpListenerException) when (port < 23400) { }
-        }
+        (HttpListener server, string url) = Listen();
+        using HttpListener _ = server;
         bool inBlock = false;
         byte[]? promised = null;
         var serving = new Thread(() =>

@@ -20,7 +20,8 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
     /// <summary>
     /// Reads config.json. Anything that would change the results and that DotProof doesn't do is refused, never ignored:
     /// another model type or activation, biases, scaled rotary frequencies, a separate head size, quantized weights.
-    /// Fields left out take the defaults Hugging Face's Llama has. Fields that don't affect the results are ignored.
+    /// The model type and the sizes are required, except num_key_value_heads. Other fields left out take the defaults Hugging
+    /// Face's Llama has, but without eos_token_id there are no stop tokens. Fields that don't affect the results are ignored.
     /// </summary>
     /// <param name="activationBits">
     /// How finely DotProof rounds activations (<see cref="ModelSettings.ActivationBits"/>), which is its own choice and not in
@@ -132,7 +133,8 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
 
     private static long Epsilon(Dictionary<string, JsonElement> f)
     {
-        if (!f.TryGetValue("rms_norm_eps", out JsonElement e) || e.ValueKind != JsonValueKind.Number || !e.TryGetDouble(out double eps) || !(eps >= 0 && eps < 1))
+        if (!f.TryGetValue("rms_norm_eps", out JsonElement e)) return RmsNorm.EpsilonToQ32(1e-6); // LlamaConfig's default
+        if (e.ValueKind != JsonValueKind.Number || !e.TryGetDouble(out double eps) || !(eps >= 0 && eps < 1))
             throw new InvalidDataException("config: rms_norm_eps must be a number from 0 up to 1.");
         return RmsNorm.EpsilonToQ32(eps);
     }

@@ -27,6 +27,9 @@ internal sealed class Calendars : IDisposable
     // asked, and those the user names.
     private static readonly string[] KnownHosts = [".calendar.opentimestamps.org", ".calendar.eternitywall.com", ".calendar.catallaxy.com"];
     private const int MaxAnswer = 10_000;
+    // A timestamp made with the usual calendars waits for four. A file that names thousands would otherwise make this machine send
+    // that many requests, each of which can take the full time limit.
+    private const int MaxRequests = 32;
 
     private readonly string[] _named;
     private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false })
@@ -83,14 +86,12 @@ internal sealed class Calendars : IDisposable
 
     /// <summary>
     /// Asks the calendars a proof is waiting for whether it is in a block, and adds what they answer. Returns whether the
-    /// proof now names a Bitcoin block.
+    /// proof now names a Bitcoin block. Sends each request once and at most 32 for a proof.
     /// </summary>
     public bool Upgrade(OtsProof proof, Action<string> log)
     {
-        foreach (var (node, attestation) in proof.Root.Attestations().Where(a => a.Attestation.CalendarUri is not null).ToList())
+        foreach (var (node, calendar) in Requests(proof, log))
         {
-            string calendar = Trim(attestation.CalendarUri!);
-            if (!IsKnown(calendar)) { log($"  {calendar}: not asked; add it with --calendars if you trust it with the request"); continue; }
             try
             {
                 byte[]? answer = Send(new HttpRequestMessage(HttpMethod.Get, $"{calendar}/timestamp/{Convert.ToHexStringLower(node.Message)}"));
@@ -101,6 +102,29 @@ internal sealed class Calendars : IDisposable
             catch (Exception e) when (IsFailure(e)) { log($"  {calendar}: {Reason(e)}"); }
         }
         return proof.Root.Attestations().Any(a => a.Attestation.BitcoinHeight is not null);
+    }
+
+    /// <summary>
+    /// The requests <see cref="Upgrade"/> sends for a proof, those to calendars the user names first, so that a file can't use
+    /// up the limit with others. Logs what is left out.
+    /// </summary>
+    internal List<(OtsNode Node, string Calendar)> Requests(OtsProof proof, Action<string> log)
+    {
+        var requests = new List<(OtsNode Node, string Calendar)>();
+        var seen = new HashSet<(string, string)>();
+        foreach (var (node, attestation) in proof.Root.Attestations())
+        {
+            if (attestation.CalendarUri is not string uri) continue;
+            string calendar = Trim(uri);
+            // A calendar that isn't asked is logged once, whatever it is said to hold.
+            bool known = IsKnown(calendar);
+            if (!seen.Add((calendar, known ? Convert.ToHexString(node.Message) : ""))) continue;
+            if (known) requests.Add((node, calendar));
+            else log($"  {calendar}: not asked; add it with --calendars if you trust it with the request");
+        }
+        if (requests.Count <= MaxRequests) return requests;
+        log($"  This timestamp waits for {requests.Count} answers. Only {MaxRequests} are asked for; {requests.Count - MaxRequests} more are skipped.");
+        return [.. requests.OrderBy(r => _named.Contains(r.Calendar, StringComparer.Ordinal) ? 0 : 1).Take(MaxRequests)];
     }
 
     public void Dispose() => _http.Dispose();
