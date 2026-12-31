@@ -1,8 +1,12 @@
 <Project>
   <PropertyGroup>
-    <!-- DotProof targets .NET 11. Override with -p:DotProofTfm=net10.0 where only the .NET 10 SDK is installed. -->
+    <!--
+      The libraries in src are built for .NET 10 and .NET 11, and everything else for .NET 11. Setting DotProofTfm, as a
+      property or an environment variable, builds everything for that version only: net10.0 needs just the .NET 10 SDK.
+    -->
+    <TargetFrameworks Condition="'$(DotProofTfm)' == '' and $(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src'))">net10.0;net11.0</TargetFrameworks>
     <DotProofTfm Condition="'$(DotProofTfm)' == ''">net11.0</DotProofTfm>
-    <TargetFramework>$(DotProofTfm)</TargetFramework>
+    <TargetFramework Condition="'$(TargetFrameworks)' == ''">$(DotProofTfm)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

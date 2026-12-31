@@ -44,6 +44,7 @@ Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519, and both sig
 ## Limits
 
 - This is a preview, so the API may change.
+- The package supports .NET 10 and .NET 11. On .NET 10, CPUs with AVX-512 VNNI use a slower path. The results are the same.
 - A receipt shows what the model computed for a prompt. It doesn't show who wrote the prompt.
 - Signatures alone show who vouched for a run. Only running the model again shows that it is true.
 - `ReceiptFile.WriteSigningKey` saves a signing key as plain text unless you give it a password.
