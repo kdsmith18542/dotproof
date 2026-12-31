@@ -2,6 +2,12 @@
 
 Typed contracts for AI agents, in F#. Declare what each tool takes, gives, does and may cost, then write a plan that calls them. The plan is checked before it runs, and a run leaves a signed record.
 
+```sh
+dotnet add package DotProof.Contracts --prerelease
+```
+
+It works with .NET 10 and .NET 11, and brings the [DotProof](https://www.nuget.org/packages/DotProof) package with it.
+
 ```fsharp
 open DotProof.Contracts
 open DotProof.Receipts

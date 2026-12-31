@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-DotProof is in preview and no package has been published yet. Security fixes go into the `main` branch, and older commits don't get separate fixes. Once packages are published, fixes will go into the newest version.
+DotProof is in preview. Security fixes go into the `main` branch and the next published version. Older versions and commits don't get separate fixes.
 
 ## Reporting a vulnerability
 

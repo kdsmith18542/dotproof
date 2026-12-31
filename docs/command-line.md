@@ -1,6 +1,6 @@
 # Command-line reference
 
-`dotproof` is a .NET tool for .NET 10 and .NET 11. The [quick start](../README.md#quick-start) shows how to install it.
+`dotproof` is a .NET tool for .NET 10 and .NET 11. The [README](../README.md#install) shows how to install it.
 
 ```sh
 dotproof COMMAND [options]

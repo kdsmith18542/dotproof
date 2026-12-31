@@ -4,6 +4,12 @@ Run a small language model and get a signed receipt that anyone can check by run
 
 DotProof runs Llama-type models with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
 
+## Install
+
+```sh
+dotnet add package DotProof --prerelease
+```
+
 ## Record and verify
 
 This example uses [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K), a 1 MB model. Download `stories260K.bin` and `tok512.bin` first.
@@ -49,4 +55,4 @@ Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519, and both sig
 - Signatures alone show who vouched for a run. Only running the model again shows that it is true.
 - `ReceiptFile.WriteSigningKey` saves a signing key as plain text unless you give it a password.
 
-The [repository](https://github.com/kdsmith18542/dotproof) has the full documentation, the tests and `dotproof`, a command-line tool that does the same without writing code. Apache License 2.0.
+The [repository](https://github.com/kdsmith18542/dotproof) has the full documentation, and the tests. The [DotProof.Tool](https://www.nuget.org/packages/DotProof.Tool) package has `dotproof`, a command-line tool that does the same without writing code. Apache License 2.0.

@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.1.0-preview.1
+
+The first preview of DotProof. It runs small Llama-type language models with integer arithmetic, so every CPU gives the same bits, and signs a receipt that anyone can check by running the model again.
+
+| Package | What it is |
+| --- | --- |
+| [DotProof](https://www.nuget.org/packages/DotProof) | the library: run models, record, sign and verify receipts |
+| [DotProof.Tool](https://www.nuget.org/packages/DotProof.Tool) | the `dotproof` command, which does the same without code |
+| [DotProof.Contracts](https://www.nuget.org/packages/DotProof.Contracts) | typed contracts in F#: check what a plan of tool calls can cost and send before it runs |
+
+```sh
+dotnet tool install --global DotProof.Tool --prerelease
+dotnet add package DotProof --prerelease
+dotnet add package DotProof.Contracts --prerelease
+```
+
+- All three support .NET 10 and .NET 11, on x64 and Arm64.
+- Models: stories260K, SmolLM2-135M, and other llama2.c and Hugging Face Llama models with weights in one file. See [Models](https://github.com/kdsmith18542/dotproof/blob/main/docs/models.md).
+- Receipts carry both an ML-DSA-65 (post-quantum) and an Ed25519 signature. Keys can be encrypted, rotated and revoked, and receipts can be linked and timestamped.
+- Models can be split into hashed tiles and run within a memory budget.
+
+This is a preview: commands, options and the API may change. The [limitations](https://github.com/kdsmith18542/dotproof#limitations) list what isn't supported yet.
