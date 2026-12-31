@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/kdsmith18542/dotproof/gate0.yml?branch=main&label=CI)](https://github.com/kdsmith18542/dotproof/actions/workflows/gate0.yml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/kdsmith18542/dotproof)](LICENSE)
-[![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)](https://dotnet.microsoft.com/download/dotnet/11.0)
+[![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4)](https://dotnet.microsoft.com/download)
 
 Run a small language model and get a signed receipt that anyone can check by running it again.
 
@@ -14,11 +14,11 @@ DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and 
 - **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 
-DotProof is a .NET 11 library with command-line runners. It is in preview: the API may change, and no package has been published yet.
+DotProof is a library for .NET 10 and .NET 11, with command-line runners. It is in preview: the API may change, and no package has been published yet.
 
 ## Quick start
 
-You need the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0). Run these commands from the root of the repository.
+You need the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0), or the .NET 10 SDK with the environment variable `DotProofTfm` set to `net10.0`. Run these commands from the root of the repository.
 
 ```sh
 # Download stories260K, a 1 MB model, into models/

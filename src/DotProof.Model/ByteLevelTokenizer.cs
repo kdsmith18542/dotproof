@@ -16,7 +16,7 @@ namespace DotProof.Model;
 /// that comes first in the file's merge list, leftmost first, until none is left. Nothing is added at the start.
 /// </para>
 /// <para>
-/// Letters, numbers and whitespace are as .NET classifies them, which in .NET 11 is exactly how tokenizers 0.22.1 does.
+/// Letters, numbers and whitespace are as .NET classifies them, which in .NET 10 and .NET 11 is exactly how tokenizers 0.22.1 does.
 /// Library versions differ on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
 /// </para>
 /// <para>

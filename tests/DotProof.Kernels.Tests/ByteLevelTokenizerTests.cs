@@ -50,7 +50,6 @@ public class ByteLevelTokenizerTests
         }
     }
 
-#if NET11_0_OR_GREATER
     // SHA-256 of one byte per code point (0 letter, 1 number, 2 whitespace, 3 other), found by asking tokenizers 0.22.1 about
     // each one. If a new .NET fails this, its Unicode tables moved: some text would get other ids than before.
     [Fact]
@@ -64,7 +63,6 @@ public class ByteLevelTokenizerTests
         }
         Assert.Equal("562ca6e0ec89cf525200be0fdd955e912286cdeca59f40bf04057b1e0cad8572", Convert.ToHexStringLower(SHA256.HashData(kinds.ToArray())));
     }
-#endif
 
     [Fact]
     public void Merges_go_by_rank_and_then_from_the_left()

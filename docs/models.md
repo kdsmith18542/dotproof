@@ -45,7 +45,7 @@ string text = tokenizer.Decode(prompt);          // special tokens are left out 
 
 - **Special tokens in text.** A special token written in the text becomes its own id, as in Hugging Face's library. Take care with text from people you don't trust.
 - **Characters without a token.** SmolLM2's vocabulary has no token for six control characters (U+0004, U+0006, U+0013, U+0014, U+0016 and U+001D) or for anything in Unicode planes 4 to 11. DotProof refuses text that contains them. Hugging Face's library drops them silently.
-- **Unicode version.** On .NET 11, characters are classified as in tokenizers 0.22.1. Other versions of that library can differ on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
+- **Unicode version.** On .NET 10 and .NET 11, characters are classified as in tokenizers 0.22.1. Other versions of that library can differ on characters newly added to Unicode: 1.0.1 counts 336 more as numbers, all in rare scripts.
 - **Other tokenizers.** DotProof refuses a file that asks for anything else, such as a normalizer, another way of splitting, dropout or an unknown token.
 
 With SmolLM2's own `tokenizer.json`, both libraries gave the same ids on a comparison of 38,843 texts (about a million tokens).

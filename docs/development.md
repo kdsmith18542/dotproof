@@ -13,14 +13,20 @@
 
 ## Building and testing
 
-The projects target .NET 11.
+The libraries are built for .NET 10 and .NET 11. The runners and tests are built for .NET 11. You need the .NET 11 SDK:
 
 ```sh
 dotnet build -c Release
 dotnet test -c Release
 ```
 
-To build with only the .NET 10 SDK, add `-p:DotProofTfm=net10.0`. The Avx512Vnni path isn't available there.
+With only the .NET 10 SDK, set `DotProofTfm` first. Every command on this page except the WebAssembly ones then builds and runs for .NET 10 alone:
+
+```sh
+export DotProofTfm=net10.0
+```
+
+In PowerShell, use `$env:DotProofTfm = "net10.0"`. The Avx512Vnni path needs .NET 11. Results are the same on both versions.
 
 Tests that need stories260K are skipped unless `DOTPROOF_MODEL_DIR` points to it:
 
@@ -87,20 +93,21 @@ Add `-p:RunAOTCompilation=true` to `dotnet publish` to compile ahead of time. Th
 
 `.github/workflows/gate0.yml` runs on every pull request and on every push to `main`:
 
-- the tests and conformance runners on x64 Linux, Arm64 Linux, Intel macOS and Windows, and the conformance runners on WebAssembly
-- a check that receipts and manifests made on each machine verify on others
-- SmolLM2-135M on x64 and Arm64 Linux
-- the package's contents, and a receipt recorded and verified with only the package installed
+- the tests and conformance runners on x64 Linux, Arm64 Linux, Intel macOS and Windows, and the conformance runners on WebAssembly, with .NET 11
+- the same tests and conformance runners on x64 and Arm64 Linux with .NET 10
+- a check that receipts and manifests made on each machine verify on others, and between .NET 10 and .NET 11
+- SmolLM2-135M on x64 and Arm64 Linux with .NET 11, and on Arm64 Linux with .NET 10
+- the package's contents, and a receipt recorded and verified with only the package installed, on both versions
 
 AVX-VNNI and AVX-512 VNNI depend on which CPU a runner gets, so CI warns when neither x64 machine has them. `.github/workflows/apple-silicon.yml` runs the tests and conformance runners on Apple silicon every night.
 
 ## Package
 
-`src/DotProof` packs the three libraries as one NuGet package, DotProof. The version is set in `Directory.Build.props`.
+`src/DotProof` packs the three libraries as one NuGet package, DotProof, for .NET 10 and .NET 11. The version is set in `Directory.Build.props`.
 
 ```sh
 dotnet pack -c Release -o artifacts/packages
 dotnet run -c Release --project tests/DotProof.PackageTest
 ```
 
-The second command records and verifies a receipt with only the package installed. NuGet keeps an unpacked copy in `artifacts/package-cache`. Delete that folder before testing the same version again.
+The second command records and verifies a receipt with only the package installed. With `DotProofTfm` set, the package holds that version only. NuGet keeps an unpacked copy in `artifacts/package-cache`. Delete that folder before testing the same version again.
