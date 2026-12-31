@@ -74,7 +74,7 @@ public sealed class Tokenizer
             while (n < 4 && i + n < utf8.Length && (utf8[i + n] & 0xC0) == 0x80) n++; // lead byte plus continuation bytes
             ReadOnlySpan<byte> ch = utf8.AsSpan(i, n);
             if (Lookup(ch) is int id) tokens.Add(id);
-            else foreach (byte b in ch) tokens.Add(b + 3); // byte fallback: <0x00> is token 3
+            else foreach (byte b in ch) tokens.Add(b + 3 < VocabSize ? b + 3 : throw new InvalidDataException($"The vocabulary has no token for byte 0x{b:X2}.")); // byte fallback: <0x00> is token 3
             i += n;
         }
 

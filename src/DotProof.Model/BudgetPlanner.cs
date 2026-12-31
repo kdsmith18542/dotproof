@@ -88,6 +88,7 @@ public static class BudgetPlanner
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(budget);
         if (c.Problem() is string problem) throw new ArgumentException($"The config can't be run: {problem}.", nameof(c));
+        if (TileLayout.TileBytesProblem(tileBytes) is string tileProblem) throw new ArgumentException($"{tileProblem}, not {tileBytes}.", nameof(tileBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(run.PromptTokens, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxNewTokens, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxThreads, 1);
@@ -131,6 +132,8 @@ public static class BudgetPlanner
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(run);
         ModelConfig c = manifest.Config;
+        if (c.Problem() is string problem) throw new ArgumentException($"The config can't be run: {problem}.", nameof(manifest));
+        if (TileLayout.TileBytesProblem(manifest.TileBytes) is string tileProblem) throw new ArgumentException($"{tileProblem}, not {manifest.TileBytes}.", nameof(manifest));
         ArgumentOutOfRangeException.ThrowIfNegative(residentLayers);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(residentLayers, c.Layers);
         ArgumentOutOfRangeException.ThrowIfLessThan(prefillChunk, 1);
@@ -204,7 +207,7 @@ public static class BudgetPlanner
         // Store reads: the always-resident tensors and resident layers once, then the streamed layers.
         var tensors = TileLayout.Tensors(c);
         long Bytes(int i) => TileLayout.TensorBytes(tensors[i].Kind, tensors[i].Rows, tensors[i].Cols);
-        long Tiles(int i) => TileLayout.Spans(tensors[i].Kind, tensors[i].Rows, tensors[i].Cols, tileBytes).Length;
+        long Tiles(int i) => TileLayout.Count(tensors[i].Kind, tensors[i].Rows, tensors[i].Cols, tileBytes).Tiles;
         int[] fixedParts = c.SharedClassifier ? [0, tensors.Count - 2] : [0, tensors.Count - 2, tensors.Count - 1];
         long layerBytes = TileLayout.LayerBytes(c);
         long layerTiles = Enumerable.Range(TileLayout.FirstTensorOfLayer(0), 9).Sum(Tiles);

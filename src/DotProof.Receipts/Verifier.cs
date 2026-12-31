@@ -135,6 +135,7 @@ public static class Verifier
         if (h.Settings.Arithmetic != h.Arithmetic) return $"made with arithmetic {h.Arithmetic}, but its settings ({Describe(h.Settings)}) belong to {h.Settings.Arithmetic}";
         if (StopTokens.Problem(h.StopTokens) is string stopProblem) return stopProblem;
         if (h.PromptTokens.Length == 0) return "the prompt is empty (a run needs at least one token)";
+        if (h.PromptTokens.Any(t => t < 0)) return "the prompt has a negative token";
         if (h.MaxNewTokens < 1) return "max_new_tokens is below 1";
         if (h.TemperatureQ16 < 0) return "the temperature is negative";
         if (h.TemperatureQ16 > 0 && h.Seed == 0) return "sampling needs a nonzero seed";

@@ -91,7 +91,8 @@ public sealed class MemoryTileStore : ITileStore
 /// the same process are then served from memory instead of re-reading the underlying store. The cache is only an
 /// optimization: <see cref="TileReader"/> still checks every tile against its id, cache hits included, and still
 /// counts every tile it is handed, so a plan's predicted reads are the same with or without a cache. A tile larger
-/// than the cache, or larger than the caller's destination buffer (so only part of it arrived), is never cached.
+/// than the cache, or larger than the caller's destination buffer (so only part of it arrived), is never cached, and
+/// neither is one that doesn't match its id, so the next read asks the store again.
 /// </summary>
 public sealed class CachingTileStore : ITileStore
 {
@@ -141,11 +142,12 @@ public sealed class CachingTileStore : ITileStore
         }
         long length = _inner.Read(id, destination);
         if (length < 0) return -1;
+        bool keep = length <= destination.Length && length <= CapacityBytes && Matches(id, destination[..(int)length]);
         lock (_gate)
         {
             _underlyingTiles++;
             _underlyingBytes += length;
-            if (length <= destination.Length && length <= CapacityBytes) Put(key, destination[..(int)length].ToArray());
+            if (keep) Put(key, destination[..(int)length].ToArray());
         }
         return length;
     }
@@ -154,11 +156,19 @@ public sealed class CachingTileStore : ITileStore
     {
         _inner.Write(id, payload);
         string key = Convert.ToHexStringLower(id);
+        bool keep = payload.Length <= CapacityBytes && Matches(id, payload);
         lock (_gate)
         {
-            if (payload.Length > CapacityBytes) Remove(key);
+            if (!keep) Remove(key);
             else Put(key, payload.ToArray());
         }
+    }
+
+    private static bool Matches(ReadOnlySpan<byte> id, ReadOnlySpan<byte> payload)
+    {
+        Span<byte> actual = stackalloc byte[32];
+        SHA256.HashData(payload, actual);
+        return actual.SequenceEqual(id);
     }
 
     // The caller holds the gate and the payload fits the cache on its own.

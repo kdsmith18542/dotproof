@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using DotProof.Kernels;
 using DotProof.Model;
 
@@ -52,9 +53,7 @@ public static class ReceiptFile
     /// </summary>
     public static SealedReceipt Read(string json)
     {
-        ReceiptDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.ReceiptDto) ?? throw new InvalidDataException("Empty receipt."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a receipt: {e.Message}", e); }
+        ReceiptDto dto = Parse(json, ReceiptJson.Default.ReceiptDto, "Not a receipt", "Empty receipt.");
         if (dto.Format is not (ReceiptFormat.Format or ReceiptFormat.Format2)) throw new InvalidDataException($"Unknown receipt format {dto.Format ?? "(none)"}.");
         HeaderDto hd = Need(dto.Header, "header");
         // Each format has its own fields; one that belongs to the other format is an error, never ignored.
@@ -79,12 +78,14 @@ public static class ReceiptFile
             settings, hd.TemperatureQ16, seed, stopTokens, hd.MaxNewTokens, Need(hd.PromptTokens, "prompt_tokens"));
         if (ReceiptFormat.Name(header.Version) != dto.Format)
             throw new InvalidDataException($"This run is written as {ReceiptFormat.Name(header.Version)}, not {dto.Format}.");
-        StepDto[] stepDtos = Need(dto.Steps, "steps");
+        StepDto[] stepDtos = [.. Need(dto.Steps, "steps").Select(s => Need(s, "step"))];
         var steps = stepDtos.Select(s => new ReceiptStep(s.Index, s.Position, s.InputToken, Digest(s.LogitsSha256, "logits_sha256"), s.Token)).ToArray();
         EndDto ed = Need(dto.End, "end");
         var chain = new ReceiptChain(header, steps, new ReceiptEnd(ed.Steps, ParseReason(Need(ed.StopReason, "stop_reason"))));
 
-        IReadOnlyList<byte[]> hashes = chain.RecordHashes();
+        IReadOnlyList<byte[]> hashes;
+        try { hashes = chain.RecordHashes(); }
+        catch (ArgumentException e) { throw new InvalidDataException($"The receipt can't be encoded: {e.Message}", e); }
         string[] stored = [Need(hd.Hash, "header hash"), .. stepDtos.Select(s => Need(s.Hash, "step hash")), Need(ed.Hash, "end hash")];
         for (int i = 0; i < hashes.Count; i++)
         {
@@ -96,7 +97,7 @@ public static class ReceiptFile
         }
 
         SealDto sd = Need(dto.Seal, "seal");
-        var key = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        var key = PublicKeyOf(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
         if (!string.Equals(Need(sd.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The seal's key_id differs from its public keys.");
         return new SealedReceipt(chain, new ReceiptSeal(key, Base64(sd.MlDsa65Signature, "ml_dsa_65_signature"), Base64(sd.Ed25519Signature, "ed25519_signature")));
@@ -108,9 +109,9 @@ public static class ReceiptFile
 
     public static ReceiptPublicKey ReadPublicKey(string json)
     {
-        PublicKeyDto dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.PublicKeyDto) ?? throw new InvalidDataException("Empty key file.");
+        PublicKeyDto dto = Parse(json, ReceiptJson.Default.PublicKeyDto, "Not a DotProof public key", "Empty key file.");
         if (dto.Format != PublicKeyFormat) throw new InvalidDataException($"Not a DotProof public key ({dto.Format ?? "no format"}).");
-        var key = new ReceiptPublicKey(Base64(dto.MlDsa65, "ml_dsa_65"), Base64(dto.Ed25519, "ed25519"));
+        var key = PublicKeyOf(Base64(dto.MlDsa65, "ml_dsa_65"), Base64(dto.Ed25519, "ed25519"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The key file's key_id differs from its public keys.");
         return key;
@@ -161,7 +162,7 @@ public static class ReceiptFile
     public static ReceiptSigningKey ReadSigningKey(string json, string? password = null)
     {
         if (SigningKeyFormatOf(json) == EncryptedSigningKeyFormat) return ReadEncryptedSigningKey(json, password);
-        SigningKeyDto dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.SigningKeyDto) ?? throw new InvalidDataException("Empty key file.");
+        SigningKeyDto dto = Parse(json, ReceiptJson.Default.SigningKeyDto, "Not a DotProof signing key", "Empty key file.");
         if (dto.Format != SigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
         var key = new ReceiptSigningKey(Digest(dto.MlDsa65Seed, "ml_dsa_65_seed"), Digest(dto.Ed25519Seed, "ed25519_seed"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.PublicKey.KeyIdHex, StringComparison.Ordinal))
@@ -173,9 +174,7 @@ public static class ReceiptFile
     {
         if (string.IsNullOrEmpty(password))
             throw new InvalidDataException($"This signing key is encrypted ({EncryptedSigningKeyFormat}); supply its password (on the command line, --password-env VAR).");
-        EncryptedSigningKeyDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.EncryptedSigningKeyDto) ?? throw new InvalidDataException("Empty key file."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
+        EncryptedSigningKeyDto dto = Parse(json, ReceiptJson.Default.EncryptedSigningKeyDto, "Not a DotProof signing key", "Empty key file.");
         if (dto.Format != EncryptedSigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
         if (dto.Kdf != SigningKeyKdf) throw new InvalidDataException($"Unknown signing-key encryption {dto.Kdf ?? "(none)"}; expected {SigningKeyKdf}.");
         if (dto.Iterations is < 1 or > SigningKeyMaxIterations)
@@ -226,10 +225,11 @@ public static class ReceiptFile
         try
         {
             using JsonDocument doc = JsonDocument.Parse(json);
-            return doc.RootElement.TryGetProperty("format", out JsonElement format) && format.ValueKind == JsonValueKind.String
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("format", out JsonElement format) && format.ValueKind == JsonValueKind.String
                 ? format.GetString() ?? "" : "";
         }
-        catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
+        // InvalidOperationException: the text escapes half of a surrogate pair.
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }
     }
 
     public static string WriteRotation(SealedRotation sealedRotation)
@@ -248,9 +248,7 @@ public static class ReceiptFile
     /// </summary>
     public static SealedRotation ReadRotation(string json)
     {
-        RotationDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.RotationDto) ?? throw new InvalidDataException("Empty rotation."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a key rotation: {e.Message}", e); }
+        RotationDto dto = Parse(json, ReceiptJson.Default.RotationDto, "Not a key rotation", "Empty rotation.");
         if (dto.Format != RotationFormat.Format) throw new InvalidDataException($"Unknown rotation format {dto.Format ?? "(none)"}.");
         var rotation = new KeyRotation(RotationKey(Need(dto.OldKey, "old_key"), "old_key"), RotationKey(Need(dto.NewKey, "new_key"), "new_key"));
         if (!string.Equals(Need(dto.RotationSha256, "rotation_sha256"), RotationFormat.HashHex(rotation), StringComparison.Ordinal))
@@ -280,9 +278,7 @@ public static class ReceiptFile
     /// </summary>
     public static SealedRevocation ReadRevocation(string json)
     {
-        RevocationDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.RevocationDto) ?? throw new InvalidDataException("Empty revocation."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a revocation: {e.Message}", e); }
+        RevocationDto dto = Parse(json, ReceiptJson.Default.RevocationDto, "Not a revocation", "Empty revocation.");
         if (dto.Format != RevocationFormat.Format) throw new InvalidDataException($"Unknown revocation format {dto.Format ?? "(none)"}.");
         ReceiptPublicKey issuer = RotationKey(Need(dto.Issuer, "issuer"), "issuer");
         byte[][] ids = Need(dto.RevokedKeyIds, "revoked_key_ids").Select(s => Digest(Need(s, "revoked key id"), "revoked key id")).ToArray();
@@ -293,7 +289,7 @@ public static class ReceiptFile
         if (!string.Equals(Need(dto.RevocationSha256, "revocation_sha256"), hash, StringComparison.Ordinal))
             throw new InvalidDataException("The stored revocation_sha256 differs from the revocation's contents.");
         SealDto sd = Need(dto.Seal, "seal");
-        var sealKey = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        var sealKey = PublicKeyOf(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
         if (!string.Equals(Need(sd.KeyId, "key_id"), sealKey.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The seal's key_id differs from its public keys.");
         byte[] mlDsa = Base64(sd.MlDsa65Signature, "ml_dsa_65_signature");
@@ -324,15 +320,13 @@ public static class ReceiptFile
     /// </summary>
     public static SealedReceiptLink ReadReceiptLink(string json)
     {
-        ReceiptLinkDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.ReceiptLinkDto) ?? throw new InvalidDataException("Empty receipt link."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a receipt link: {e.Message}", e); }
+        ReceiptLinkDto dto = Parse(json, ReceiptJson.Default.ReceiptLinkDto, "Not a receipt link", "Empty receipt link.");
         if (dto.Format != ReceiptLinkFormat.Format) throw new InvalidDataException($"Unknown receipt-link format {dto.Format ?? "(none)"}.");
         var link = new ReceiptLink(Digest(dto.PreviousHead, "previous_head"), Digest(dto.NextHead, "next_head"));
         if (!string.Equals(Need(dto.LinkSha256, "link_sha256"), ReceiptLinkFormat.HashHex(link), StringComparison.Ordinal))
             throw new InvalidDataException("The stored link_sha256 differs from the link's contents.");
         SealDto sd = Need(dto.Seal, "seal");
-        var sealKey = new ReceiptPublicKey(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        var sealKey = PublicKeyOf(Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
         if (!string.Equals(Need(sd.KeyId, "key_id"), sealKey.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The seal's key_id differs from its public keys.");
         byte[] mlDsa = Base64(sd.MlDsa65Signature, "ml_dsa_65_signature");
@@ -352,7 +346,7 @@ public static class ReceiptFile
 
     private static ReceiptPublicKey RotationKey(RotationKeyDto dto, string name)
     {
-        var key = new ReceiptPublicKey(Base64(dto.MlDsa65, "ml_dsa_65_public_key"), Base64(dto.Ed25519, "ed25519_public_key"));
+        var key = PublicKeyOf(Base64(dto.MlDsa65, "ml_dsa_65_public_key"), Base64(dto.Ed25519, "ed25519_public_key"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException($"The {name}'s key_id differs from its public keys.");
         return key;
@@ -401,6 +395,23 @@ public static class ReceiptFile
         _ => throw new InvalidDataException($"Unknown rope_layout {s}."),
     };
 
+    /// <summary>Reads a file's JSON. Everything that isn't the expected shape is an <see cref="InvalidDataException"/>.</summary>
+    internal static T Parse<T>(string json, JsonTypeInfo<T> type, string what, string empty) where T : class
+    {
+        try { return JsonSerializer.Deserialize(json, type) ?? throw new InvalidDataException(empty); }
+        catch (JsonException e) { throw new InvalidDataException($"{what}: {e.Message}", e); }
+    }
+
+    /// <summary>A public key from a file, where a wrong size means that the file is malformed.</summary>
+    internal static ReceiptPublicKey PublicKeyOf(byte[] mlDsa65, byte[] ed25519)
+    {
+        if (mlDsa65.Length != ReceiptPublicKey.MlDsa65PublicKeySize)
+            throw new InvalidDataException($"The ML-DSA-65 public key is {mlDsa65.Length} bytes; it must be {ReceiptPublicKey.MlDsa65PublicKeySize}.");
+        if (ed25519.Length != ReceiptPublicKey.Ed25519PublicKeySize)
+            throw new InvalidDataException($"The Ed25519 public key is {ed25519.Length} bytes; it must be {ReceiptPublicKey.Ed25519PublicKeySize}.");
+        return new ReceiptPublicKey(mlDsa65, ed25519);
+    }
+
     internal static string Hex(byte[] b) => Convert.ToHexStringLower(b);
 
     private static T Need<T>(T? value, string name) where T : class =>
@@ -424,7 +435,7 @@ public static class ReceiptFile
 internal sealed record ReceiptDto(
     [property: JsonPropertyName("format")] string? Format,
     [property: JsonPropertyName("header")] HeaderDto? Header,
-    [property: JsonPropertyName("steps")] StepDto[]? Steps,
+    [property: JsonPropertyName("steps")] StepDto?[]? Steps,
     [property: JsonPropertyName("end")] EndDto? End,
     [property: JsonPropertyName("seal")] SealDto? Seal);
 
