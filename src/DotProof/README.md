@@ -49,4 +49,4 @@ Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519, and both sig
 - Signatures alone show who vouched for a run. Only running the model again shows that it is true.
 - `ReceiptFile.WriteSigningKey` saves a signing key as plain text unless you give it a password.
 
-The [repository](https://github.com/kdsmith18542/dotproof) has the full documentation, the tests and the command-line runners. Apache License 2.0.
+The [repository](https://github.com/kdsmith18542/dotproof) has the full documentation, the tests and `dotproof`, a command-line tool that does the same without writing code. Apache License 2.0.

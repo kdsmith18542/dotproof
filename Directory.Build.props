@@ -26,7 +26,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <!-- Symbols and source links go inside each library, so a debugger can fetch the exact source from GitHub. -->
     <DebugType>embedded</DebugType>
-    <!-- Nothing is a package unless its project says so; only src/DotProof does. -->
+    <!-- Nothing is a package unless its project says so; only src/DotProof and src/DotProof.Tool do. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>

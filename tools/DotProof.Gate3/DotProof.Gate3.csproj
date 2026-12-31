@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\CommandLine.cs" Link="CommandLine.cs" />
+    <Compile Include="..\..\src\DotProof.Tool\*.cs" Exclude="..\..\src\DotProof.Tool\Program.cs" LinkBase="Tool" />
   </ItemGroup>
 
   <ItemGroup>

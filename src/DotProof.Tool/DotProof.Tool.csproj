@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The DotProof.Tool NuGet package: the dotproof command.
+
+      dotnet pack -c Release -o artifacts/packages
+
+    The Gate 3 and Gate 4 runners in tools compile every file here except Program.cs, so CI checks the same commands.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DotProof.Tools</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotproof</ToolCommandName>
+    <PackageId>DotProof.Tool</PackageId>
+    <Description>The dotproof command: runs small Llama-type language models with bit-exact integer arithmetic, and records and checks signed receipts of what they produced. Anyone can check a receipt by running the model again. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
+    <PackageTags>llm;inference;deterministic;reproducible;receipt;verification;post-quantum;ml-dsa;cli</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\tools\Shared\CommandLine.cs" Link="CommandLine.cs" />
+    <ProjectReference Include="..\DotProof.Receipts\DotProof.Receipts.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="" />
+    <!-- The package holds a copy of BouncyCastle, whose license asks for this. -->
+    <None Include="THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+</Project>

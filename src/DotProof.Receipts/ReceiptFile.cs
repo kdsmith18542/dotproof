@@ -156,7 +156,7 @@ public static class ReceiptFile
 
     /// <summary>
     /// Reads either signing-key format. An encrypted key needs its password; a plain key ignores one, so callers
-    /// that take a password optionally (the runners' <c>--password-env</c>) need not know which format a file is.
+    /// that take a password optionally (the command line's <c>--password-env</c>) need not know which format a file is.
     /// </summary>
     public static ReceiptSigningKey ReadSigningKey(string json, string? password = null)
     {
@@ -172,7 +172,7 @@ public static class ReceiptFile
     private static ReceiptSigningKey ReadEncryptedSigningKey(string json, string? password)
     {
         if (string.IsNullOrEmpty(password))
-            throw new InvalidDataException($"This signing key is encrypted ({EncryptedSigningKeyFormat}); supply its password (the runners take --password-env VAR).");
+            throw new InvalidDataException($"This signing key is encrypted ({EncryptedSigningKeyFormat}); supply its password (on the command line, --password-env VAR).");
         EncryptedSigningKeyDto dto;
         try { dto = JsonSerializer.Deserialize(json, ReceiptJson.Default.EncryptedSigningKeyDto) ?? throw new InvalidDataException("Empty key file."); }
         catch (JsonException e) { throw new InvalidDataException($"Not a DotProof signing key: {e.Message}", e); }

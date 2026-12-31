@@ -1,3 +1,5 @@
 # A timestamp is over a file's exact bytes, so this one must not get Windows line endings on checkout.
 tests/DotProof.Kernels.Tests/gate3-fixture.receipt.json -text
 *.ots binary
+# Bash on Windows needs these line endings too.
+*.sh text eol=lf

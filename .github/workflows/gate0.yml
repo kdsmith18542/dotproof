@@ -183,8 +183,8 @@ jobs:
           path: manifests-wasm-${{ matrix.mode }}
           if-no-files-found: error
 
-  # The NuGet package: packing the solution must give DotProof and nothing else, with the right contents, and a project that
-  # has only the package must be able to record and verify a receipt. Nothing is published.
+  # The NuGet packages: packing the solution must give DotProof and DotProof.Tool and nothing else, with the right contents, and a
+  # project that has only the DotProof package must be able to record and verify a receipt. Nothing is published.
   package:
     name: package
     runs-on: ubuntu-24.04
@@ -202,7 +202,8 @@ jobs:
           version=$(dotnet msbuild src/DotProof -getProperty:Version)
           bouncy=$(dotnet msbuild src/DotProof -getProperty:BouncyCastleVersion)
           package=artifacts/packages/DotProof.$version.nupkg
-          diff <(ls artifacts/packages) <(basename "$package") || { echo "::error::Expected only $(basename "$package")."; exit 1; }
+          tool=artifacts/packages/DotProof.Tool.$version.nupkg
+          diff <(ls artifacts/packages | LC_ALL=C sort) <(printf '%s\n' "$(basename "$package")" "$(basename "$tool")" | LC_ALL=C sort) || { echo "::error::Expected only DotProof and DotProof.Tool."; exit 1; }
           diff <(unzip -Z1 "$package" | grep -E '^lib/|\.md$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The package's files differ."; exit 1; }
           README.md
           lib/net10.0/DotProof.Kernels.dll
@@ -212,14 +213,37 @@ jobs:
           lib/net11.0/DotProof.Model.dll
           lib/net11.0/DotProof.Receipts.dll
           EOF
-          unzip -p "$package" DotProof.nuspec | tee nuspec.xml
+          diff <(unzip -Z1 "$tool" | grep -E '^tools/|\.(md|txt)$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The tool package's files differ."; exit 1; }
+          README.md
+          THIRD-PARTY-NOTICES.txt
+          tools/net10.0/any/BouncyCastle.Cryptography.dll
+          tools/net10.0/any/DotProof.Kernels.dll
+          tools/net10.0/any/DotProof.Model.dll
+          tools/net10.0/any/DotProof.Receipts.dll
+          tools/net10.0/any/DotProof.Tool.deps.json
+          tools/net10.0/any/DotProof.Tool.dll
+          tools/net10.0/any/DotProof.Tool.runtimeconfig.json
+          tools/net10.0/any/DotnetToolSettings.xml
+          tools/net11.0/any/BouncyCastle.Cryptography.dll
+          tools/net11.0/any/DotProof.Kernels.dll
+          tools/net11.0/any/DotProof.Model.dll
+          tools/net11.0/any/DotProof.Receipts.dll
+          tools/net11.0/any/DotProof.Tool.deps.json
+          tools/net11.0/any/DotProof.Tool.dll
+          tools/net11.0/any/DotProof.Tool.runtimeconfig.json
+          tools/net11.0/any/DotnetToolSettings.xml
+          EOF
           has() { grep -qF -- "$1" nuspec.xml || { echo "::error::The package lacks $1"; exit 1; }; }
-          has "<version>$version</version>"
-          has '<authors>grywrm</authors>'
-          has '<license type="expression">Apache-2.0</license>'
-          has '<readme>README.md</readme>'
-          has 'url="https://github.com/kdsmith18542/dotproof"'
-          has "commit=\"$(git rev-parse HEAD)\""
+          for p in "$tool" "$package"; do
+            unzip -p "$p" '*.nuspec' | tee nuspec.xml
+            has "<version>$version</version>"
+            has '<authors>grywrm</authors>'
+            has '<license type="expression">Apache-2.0</license>'
+            has '<readme>README.md</readme>'
+            has 'url="https://github.com/kdsmith18542/dotproof"'
+            has "commit=\"$(git rev-parse HEAD)\""
+          done
+          # The rest is about the DotProof package, whose nuspec was read last.
           has '<group targetFramework="net10.0">'
           has '<group targetFramework="net11.0">'
           has "<dependency id=\"BouncyCastle.Cryptography\" version=\"$bouncy\""
@@ -261,14 +285,87 @@ jobs:
           dotnet run -c Release --project tests/DotProof.PackageTest --
           tests/DotProof.Kernels.Tests/gate3-fixture.receipt.json tests/DotProof.Kernels.Tests/gate3-fixture.public-key.json
 
+  # The dotproof tool, installed from its package: tests/tool-test.sh runs its commands, and it verifies the receipts and manifests that
+  # the runners wrote on every machine. Its own receipts go to the cross-verify job, which replays them with the Gate 3 runner.
+  tool:
+    name: tool on ${{ matrix.os }}${{ matrix.dotnet && ', .NET 10' }}
+    needs: [package, cross-isa]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: ubuntu-24.04-arm
+          - os: macos-26-intel
+          - os: windows-latest
+          - os: ubuntu-24.04
+            dotnet: 10.0.x
+          - os: ubuntu-24.04-arm
+            dotnet: 10.0.x
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Use only .NET 10
+        if: matrix.dotnet == '10.0.x'
+        run: echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ matrix.dotnet || '11.0.x' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: artifacts/packages
+      - name: Install the tool from the package
+        run: |
+          dotnet tool install DotProof.Tool --prerelease --source artifacts/packages --tool-path artifacts/tool
+          artifacts/tool/dotproof --version | tee version.txt
+          grep -qF "commit $(git rev-parse HEAD), .NET ${{ matrix.dotnet && '10' || '11' }}." version.txt
+      # The same two downloads as in the README.
+      - name: Download stories260K
+        run: |
+          url=https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K
+          curl -fL --retry 4 --retry-all-errors --create-dirs -o models/stories260K.bin $url/stories260K.bin
+          curl -fL --retry 4 --retry-all-errors -o models/tok512.bin $url/tok512.bin
+      - name: Test the installed tool
+        run: PATH="$PWD/artifacts/tool:$PATH" bash tests/tool-test.sh models receipts-tool
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: receipts-*
+          path: receipts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: manifests-*
+          path: manifests
+      - name: Verify what the runners wrote on every machine
+        run: |
+          PATH="$PWD/artifacts/tool:$PATH"
+          dotproof tiles --model-dir models --tile-bytes 4096 --out tiles
+          sets=(receipts/receipts-{ubuntu-24.04,ubuntu-24.04-arm,macos-26-intel,windows-latest,ubuntu-24.04-net10,ubuntu-24.04-arm-net10})
+          for d in "${sets[@]}"; do
+            echo "== $d"
+            dotproof verify --trust "$d/public-key.json" --synthetic "$d"/{synthetic,settings,split}-*.receipt.json
+            dotproof verify --trust "$d/public-key.json" --model-dir models "$d"/{greedy,sampled}-*.receipt.json
+            m=${d//receipts/manifests}
+            dotproof verify-manifest --trust "$m/public-key.json" --tiles tiles "$m/stories260k.manifest.json"
+            dotproof verify --trust "$m/public-key.json" --manifest "$m/stories260k.manifest.json" --tiles tiles --memory 200k "$m/stories260k.receipt.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-tool-${{ matrix.os }}${{ matrix.dotnet && '-net10' }}
+          path: receipts-tool
+          if-no-files-found: error
+
   # A receipt made on one machine must verify on another. Each of these runners replays every receipt the other
-  # jobs wrote (x64, Arm64, macOS, Windows and WebAssembly, on .NET 10 and .NET 11), trusting only the public key that came with that set,
+  # jobs wrote (x64, Arm64, macOS, Windows and WebAssembly, on .NET 10 and .NET 11, and with the installed tool), trusting only the public key that came with that set,
   # checks that no set verifies under another set's key, and runs the keygen, record and verify commands end to end.
   # It does the same for the Gate 4 manifests and receipts, against tiles it builds from its own copy of the model
   # and under a memory budget that streams every layer.
   cross-verify:
     name: cross-verify on ${{ matrix.os }}${{ matrix.dotnet && ', .NET 10' }}
-    needs: [cross-isa, wasm]
+    needs: [cross-isa, wasm, tool]
     strategy:
       fail-fast: false
       matrix:
@@ -304,11 +401,17 @@ jobs:
         run: |
           gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
           sets=(receipts/*/)
-          if [ ${#sets[@]} -lt 8 ]; then echo "::error::Expected receipts from 8 jobs, found ${#sets[@]}."; exit 1; fi
+          if [ ${#sets[@]} -lt 14 ]; then echo "::error::Expected receipts from 14 jobs, found ${#sets[@]}."; exit 1; fi
+          shopt -s nullglob
           for d in "${sets[@]}"; do
             echo "== $d"
-            gate3 verify --trust "$d/public-key.json" --model-dir models "$d"/*.receipt.json
-            gate3 verify --trust "$d/public-key.json" --model-dir models --replay steps --at 0,-1 "$d"/*.receipt.json
+            # Receipts of the built-in models, and of stories260K. verify takes one model at a time.
+            builtin=("$d"/{synthetic,settings,split}*.receipt.json) stories=("$d"/{greedy,sampled}*.receipt.json) all=("$d"/*.receipt.json)
+            if [ $((${#builtin[@]} + ${#stories[@]})) -ne ${#all[@]} ]; then echo "::error::A receipt in $d has an unknown name."; exit 1; fi
+            for replay in "--replay full" "--replay steps --at 0,-1"; do
+              gate3 verify --trust "$d/public-key.json" --synthetic $replay "${builtin[@]}"
+              gate3 verify --trust "$d/public-key.json" --model-dir models $replay "${stories[@]}"
+            done
           done
       - name: A receipt doesn't verify under another machine's key
         run: |
@@ -380,7 +483,7 @@ jobs:
         run: |
           gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
           f=tests/DotProof.Kernels.Tests/gate3-fixture
-          stamped=(verify --trust $f.public-key.json --timestamps $f.receipt.json.ots --blocks $f.blocks.txt)
+          stamped=(verify --trust $f.public-key.json --synthetic --timestamps $f.receipt.json.ots --blocks $f.blocks.txt)
           gate3 "${stamped[@]}" --min-difficulty 0 --verbose $f.receipt.json | tee stamped.txt
           grep -q "it existed by 2026-12-31 00:00 UTC" stamped.txt
           if gate3 "${stamped[@]}" $f.receipt.json; then
@@ -388,7 +491,7 @@ jobs:
           fi
           # The same receipt, saved again with one more line break: still a valid receipt, but not the file that was stamped.
           { cat $f.receipt.json; echo; } > resaved.receipt.json
-          gate3 verify --trust $f.public-key.json resaved.receipt.json
+          gate3 verify --trust $f.public-key.json --synthetic resaved.receipt.json
           if gate3 "${stamped[@]}" --min-difficulty 0 resaved.receipt.json; then
             echo "::error::A timestamp verified for another file."; exit 1
           fi
@@ -419,7 +522,7 @@ jobs:
             # receipts recorded from tiles.
             for m in synthetic-settings synthetic-split; do
               gate4 verify-manifest --trust "$d/public-key.json" "$d/$m.manifest.json"
-              gate3 verify --trust "$d/public-key.json" "$d/$m.receipt.json"
+              gate3 verify --trust "$d/public-key.json" --synthetic "$d/$m.receipt.json"
             done
           done
       - name: A manifest doesn't verify under another machine's key
@@ -470,7 +573,7 @@ jobs:
           if gate4 verify-manifest --trust keys4/public-key.json --rotations rotation4.json --revocations revocation4.json --tiles tiles-rotated rotated.manifest.json; then
             echo "::error::A revoked key's manifest verified even with its revocation."; exit 1
           fi
-      - name: An option a command doesn't take is an error, not skipped
+      - name: An option that has no effect is an error, not skipped
         run: |
           gate3() { dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- "$@"; }
           gate4() { dotnet run -c Release --no-build --project tools/DotProof.Gate4 -- "$@"; }
@@ -488,7 +591,8 @@ jobs:
               cat rejected.txt; echo "::error::Expected exit code 2 and \"$want\", got exit code $code."; exit 1
             fi
           }
-          rejects "Unknown option --links for verify" "${v4[@]}" --links link.json
+          rejects "--tiles needs --manifest" "${v3[@]}" --tiles tiles-options
+          rejects "can't be used together" "${v4[@]}" --synthetic
           rejects "Unknown option --revocation for verify" "${v4[@]}" --revocation revocation4.json
           rejects "Unknown option --revocation for verify" "${v3[@]}" --revocation revocation4.json
           rejects "Unknown option --replay for verify-manifest" "${m4[@]}" --replay full

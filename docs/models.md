@@ -6,9 +6,9 @@ DotProof runs Llama-type models. It reads float weights, rounds them to int8 whe
 
 The checkpoint must be in llama2.c's legacy format (version 0, float32), with a matching llama2.c tokenizer file. Versioned llama2.c exports are refused.
 
-The format doesn't record the rotary base, the RoPE pair layout or the RMSNorm ε, so the runners use llama2.c's own values. In the library, pass others with `QuantizedModel.FromCheckpoint(checkpoint, settings)`.
+The format doesn't record the rotary base, the RoPE pair layout or the RMSNorm ε, so `dotproof` uses llama2.c's own values. In the library, pass others with `QuantizedModel.FromCheckpoint(checkpoint, settings)`.
 
-[stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) is the example model: a 260K-parameter Llama 2 trained on TinyStories, with 5 layers, a 512-token vocabulary and a 512-token context. It is MIT licensed. `DotProof.Gate2` downloads it and checks it by SHA-256.
+[stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) is the example model: a 260K-parameter Llama 2 trained on TinyStories, with 5 layers, a 512-token vocabulary and a 512-token context. It is MIT licensed. The [quick start](../README.md#quick-start) shows how to download it, and `--model-dir` checks both files by SHA-256.
 
 ## Hugging Face Llama models
 
@@ -31,7 +31,15 @@ The same weights and settings give the same integer model, and the same hash, wh
 
 ### SmolLM2-135M
 
-[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a 135M-parameter general-purpose Llama with 30 layers and a 49,152-token vocabulary, under Apache 2.0. `DotProof.SmolLM2` downloads its files (270 MB) from a pinned revision and checks them by SHA-256. See [Accuracy and speed](performance.md) for measurements.
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a 135M-parameter general-purpose Llama with 30 layers and a 49,152-token vocabulary, under Apache 2.0. Download `model.safetensors` (270 MB), `config.json` and `tokenizer.json` from its page, then:
+
+```sh
+dotproof record --key keys/signing-key.json \
+  --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --prompt "Gravity is" --steps 64 --out gravity.receipt.json
+```
+
+See [Accuracy and speed](performance.md) for measurements.
 
 ## Hugging Face tokenizer
 

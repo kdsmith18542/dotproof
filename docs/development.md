@@ -7,13 +7,14 @@
 | `src/DotProof.Kernels` | matrix multiply, attention and the fixed-point operations |
 | `src/DotProof.Model` | model loading, tokenizers, generation, tiles and the planner |
 | `src/DotProof.Receipts` | receipts, manifests, keys, verification and timestamps |
-| `src/DotProof` | the NuGet package, which holds the three libraries above |
-| `tools` | the [command-line runners](command-line.md) and their WebAssembly builds |
-| `tests` | unit tests, golden files and the package test |
+| `src/DotProof` | the DotProof package, which holds the three libraries above |
+| `src/DotProof.Tool` | the DotProof.Tool package, the [`dotproof` command](command-line.md) |
+| `tools` | the [conformance runners](#conformance-runners) and their WebAssembly builds |
+| `tests` | unit tests, golden files and the package tests |
 
 ## Building and testing
 
-The libraries are built for .NET 10 and .NET 11. The runners and tests are built for .NET 11. You need the .NET 11 SDK:
+The libraries and the `dotproof` tool are built for .NET 10 and .NET 11. The runners and tests are built for .NET 11. You need the .NET 11 SDK:
 
 ```sh
 dotnet build -c Release
@@ -70,6 +71,68 @@ dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch --check tests/
 
 A change that alters any result must use a new arithmetic name, so that existing receipts keep their meaning.
 
+Given a command, `DotProof.Gate3` and `DotProof.Gate4` act as [`dotproof`](command-line.md) and run the same code:
+
+```sh
+dotnet run -c Release --project tools/DotProof.Gate3 -- keygen --out keys
+```
+
+### Running a model
+
+`DotProof.Gate2` downloads stories260K and runs any supported model without making a receipt.
+
+```sh
+# Download stories260K and its tokenizer into models/, and check their SHA-256
+dotnet run -c Release --project tools/DotProof.Gate2 -- --fetch --fetch-only
+
+# Run a llama2.c model
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model other.bin --tokenizer tok.bin --prompt "Hi" --steps 64
+
+# Print a Hugging Face model's shape, settings and hashes
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json
+
+# Run a Hugging Face model
+dotnet run -c Release --project tools/DotProof.Gate2 -- --model model.safetensors --config config.json \
+  --tokenizer tokenizer.json --prompt "Gravity is" --steps 64
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--fetch` | download stories260K's files if they are missing |
+| `--fetch-only` | with `--fetch`, stop after downloading |
+| `--model-dir DIR` | where stories260K's files are (default: `models`) |
+| `--model FILE` | run this model instead of stories260K: a llama2.c checkpoint, or a `.safetensors` file with `--config` |
+| `--config FILE` | the Hugging Face model's `config.json` |
+| `--tokenizer FILE` | the model's tokenizer |
+| `--prompt TEXT`, `--steps N` | the prompt and the number of tokens to generate (default: 64) |
+| `--activations 8\|16` | [activation rounding](arithmetic.md#activation-rounding) (default: 16 with `--config`, otherwise 8) |
+| `--compare-float N` | compare N greedy steps with the float model |
+
+With `--model`, the runner generates greedily on every CPU path the machine supports and checks that they agree.
+
+### SmolLM2-135M
+
+`DotProof.SmolLM2` runs one fixed prompt, "Gravity is", for 64 tokens on every CPU path the machine supports, then seals and verifies the receipt.
+
+```sh
+# Download the model (270 MB) into models/smollm2-135m and run it
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch
+
+# Measure accuracy against the float model
+dotnet run -c Release --project tools/DotProof.SmolLM2 -- --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt --weights-only
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--fetch`, `--fetch-only` | download the files that are missing; stop after downloading |
+| `--model-dir DIR` | where the files are (default: `models/smollm2-135m`) |
+| `--activations 8\|16` | activation rounding (default: 16) |
+| `--receipt-out DIR` | write the sealed receipt and its public key to a directory |
+| `--accuracy FILE` | compare with the float model on the texts in a file, separated by lines holding only `===` |
+| `--weights-only` | with `--accuracy`, also measure the loss from rounding the weights alone |
+
+To use your own prompt with SmolLM2, pass its downloaded files to `dotproof record` with `--model`, `--config` and `--tokenizer`.
+
 ## WebAssembly
 
 `tools/DotProof.Gate0.Wasm`, `Gate2.Wasm`, `Gate3.Wasm` and `Gate4.Wasm` build the same runners for WebAssembly, to run under Node.js. They need the `wasm-tools` workload and aren't part of the solution.
@@ -97,17 +160,34 @@ Add `-p:RunAOTCompilation=true` to `dotnet publish` to compile ahead of time. Th
 - the same tests and conformance runners on x64 and Arm64 Linux with .NET 10
 - a check that receipts and manifests made on each machine verify on others, and between .NET 10 and .NET 11
 - SmolLM2-135M on x64 and Arm64 Linux with .NET 11, and on Arm64 Linux with .NET 10
-- the package's contents, and a receipt recorded and verified with only the package installed, on both versions
+- the contents of both packages, and a receipt recorded and verified with only the DotProof package installed, on both versions
+- the installed `dotproof` tool on x64 Linux, Arm64 Linux, Intel macOS and Windows with .NET 11, and on x64 and Arm64 Linux with .NET 10; it verifies the runners' receipts from every machine, and the runners verify its receipts
 
 AVX-VNNI and AVX-512 VNNI depend on which CPU a runner gets, so CI warns when neither x64 machine has them. `.github/workflows/apple-silicon.yml` runs the tests and conformance runners on Apple silicon every night.
 
-## Package
+## Packages
 
-`src/DotProof` packs the three libraries as one NuGet package, DotProof, for .NET 10 and .NET 11. The version is set in `Directory.Build.props`.
+| Package | Project | Contents |
+| --- | --- | --- |
+| DotProof | `src/DotProof` | the three libraries |
+| DotProof.Tool | `src/DotProof.Tool` | the `dotproof` command |
+
+Both are built for .NET 10 and .NET 11, or for one version when `DotProofTfm` is set. The version is set in `Directory.Build.props`.
 
 ```sh
 dotnet pack -c Release -o artifacts/packages
+```
+
+To test the library package, record and verify a receipt with only the package installed. NuGet keeps an unpacked copy in `artifacts/package-cache`, so delete that folder before testing the same version again.
+
+```sh
 dotnet run -c Release --project tests/DotProof.PackageTest
 ```
 
-The second command records and verifies a receipt with only the package installed. With `DotProofTfm` set, the package holds that version only. NuGet keeps an unpacked copy in `artifacts/package-cache`. Delete that folder before testing the same version again.
+To test the tool package, install it in a folder and run the test script with Bash. Uninstall it before installing the same version again. With a folder that holds stories260K as an argument, the script tests that model too.
+
+```sh
+dotnet tool install DotProof.Tool --prerelease --source artifacts/packages --tool-path artifacts/tool
+PATH="$PWD/artifacts/tool:$PATH" bash tests/tool-test.sh
+dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
+```

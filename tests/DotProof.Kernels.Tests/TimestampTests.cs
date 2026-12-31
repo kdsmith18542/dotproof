@@ -281,6 +281,26 @@ public class TimestampTests
             while (!new BitcoinHeader(header).HasWork(0)) header[76]++;
             Assert.True(TimestampVerifier.Verify(Receipt, read, new Dictionary<uint, BitcoinHeader> { [1234] = new(header) }, 0).Result.Passed);
         }
+
+        // The commands: stamp, upgrade while the proof is waiting (exit code 1), and upgrade once it is in a block.
+        string file = Path.Combine(Directory.CreateTempSubdirectory("dotproof-stamp-").FullName, "file.txt");
+        File.WriteAllText(file, "stamped");
+        (int Code, string Output) Tool(params string[] args)
+        {
+            var output = new StringWriter();
+            return (Commands.Run([.. args, "--calendars", url], output, output), output.ToString());
+        }
+        inBlock = false;
+        Assert.Equal(0, Tool("stamp", file).Code);
+        Assert.Equal(2, Tool("stamp", file).Code); // it already has a proof
+        Assert.Equal(1, Tool("upgrade", file + ".ots").Code);
+        inBlock = true;
+        (int code, string finished) = Tool("upgrade", file + ".ots");
+        Assert.Equal(0, code);
+        Assert.Contains("Finished: Bitcoin block 1234.", finished);
+        Assert.Contains(OtsProof.Parse(File.ReadAllBytes(file + ".ots")).Root.Attestations(), a => a.Attestation.BitcoinHeight == 1234);
+        Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+
         // No calendar accepts this one. The server's thread also ends with it: stopping an HttpListener that waits for a request
         // can hang on Windows.
         using (var broken = new Calendars([url + "/last"])) Assert.Throws<IOException>(() => broken.Stamp(hash, log.Add));

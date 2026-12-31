@@ -4,6 +4,7 @@
     <Project Path="src/DotProof.Kernels/DotProof.Kernels.csproj" />
     <Project Path="src/DotProof.Model/DotProof.Model.csproj" />
     <Project Path="src/DotProof.Receipts/DotProof.Receipts.csproj" />
+    <Project Path="src/DotProof.Tool/DotProof.Tool.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DotProof.Kernels.Tests/DotProof.Kernels.Tests.csproj" />
