@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/DotProof/DotProof.csproj" />
     <Project Path="src/DotProof.Kernels/DotProof.Kernels.csproj" />
     <Project Path="src/DotProof.Model/DotProof.Model.csproj" />
     <Project Path="src/DotProof.Receipts/DotProof.Receipts.csproj" />

@@ -428,6 +428,17 @@ The tests check a proof made by OpenTimestamps' own Python library for a receipt
 
 The projects target `net11.0`. To build with only the .NET 10 SDK, add `-p:DotProofTfm=net10.0`.
 
+## Package
+
+`src/DotProof` packs `DotProof.Kernels`, `DotProof.Model` and `DotProof.Receipts` as one NuGet package, DotProof. It isn't published yet. Every other project is marked as not packable, so packing the solution gives only that one. The version is set once, in `Directory.Build.props`.
+
+```sh
+dotnet pack -c Release -o artifacts/packages
+dotnet run -c Release --project tests/DotProof.PackageTest     # records and verifies a receipt with only the package installed
+```
+
+CI does both and checks the package's contents. NuGet keeps an unpacked copy in `artifacts/package-cache`; delete that folder before testing the same version again.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

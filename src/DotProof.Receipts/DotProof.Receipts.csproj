@@ -10,7 +10,7 @@
       DotProof runs on, WebAssembly included. .NET's own ML-DSA needs OpenSSL 3.5 or a recent Windows and isn't on
       macOS or WebAssembly, and .NET has no Ed25519.
     -->
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="$(BouncyCastleVersion)" />
   </ItemGroup>
 
   <ItemGroup>
