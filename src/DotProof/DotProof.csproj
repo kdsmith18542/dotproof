@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The DotProof NuGet package: DotProof.Kernels, DotProof.Model and DotProof.Receipts together. They ship as one package
+    because Model uses internal parts of Kernels, so the two must always be the same version. This project has no code
+    of its own.
+
+      dotnet pack -c Release -o artifacts/packages
+  -->
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>DotProof</PackageId>
+    <Description>Runs small Llama-type language models with bit-exact integer arithmetic, and records signed receipts that anyone can check by running the model again. Every CPU gives the same bits. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
+    <PackageTags>llm;inference;deterministic;reproducible;integer;quantization;receipt;verification;post-quantum;ml-dsa</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- This project's own library is empty, so leave it out. PackLibraries adds the three real ones. -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackLibraries</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- PrivateAssets keeps the libraries from being listed as packages to download. It hides BouncyCastle too, so that is listed here. -->
+    <ProjectReference Include="..\DotProof.Kernels\DotProof.Kernels.csproj" PrivateAssets="all" />
+    <ProjectReference Include="..\DotProof.Model\DotProof.Model.csproj" PrivateAssets="all" />
+    <ProjectReference Include="..\DotProof.Receipts\DotProof.Receipts.csproj" PrivateAssets="all" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="$(BouncyCastleVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <Target Name="PackLibraries" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(ReferenceCopyLocalPaths->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference')->WithMetadataValue('Extension', '.dll'))" PackagePath="lib/$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

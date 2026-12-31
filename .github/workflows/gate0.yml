@@ -169,6 +169,47 @@ jobs:
           path: manifests-wasm-${{ matrix.mode }}
           if-no-files-found: error
 
+  # The NuGet package: packing the solution must give DotProof and nothing else, with the right contents, and a project that
+  # has only the package must be able to record and verify a receipt. Nothing is published.
+  package:
+    name: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      # ContinuousIntegrationBuild keeps this machine's folder names out of the libraries.
+      - name: Pack the solution
+        run: dotnet pack -c Release -p:ContinuousIntegrationBuild=true -o artifacts/packages
+      - name: Check what was packed
+        shell: bash
+        run: |
+          version=$(dotnet msbuild src/DotProof -getProperty:Version)
+          bouncy=$(dotnet msbuild src/DotProof -getProperty:BouncyCastleVersion)
+          package=artifacts/packages/DotProof.$version.nupkg
+          diff <(ls artifacts/packages) <(basename "$package") || { echo "::error::Expected only $(basename "$package")."; exit 1; }
+          diff <(unzip -Z1 "$package" | grep -E '^lib/|\.md$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The package's files differ."; exit 1; }
+          README.md
+          lib/net11.0/DotProof.Kernels.dll
+          lib/net11.0/DotProof.Model.dll
+          lib/net11.0/DotProof.Receipts.dll
+          EOF
+          unzip -p "$package" DotProof.nuspec | tee nuspec.xml
+          has() { grep -qF -- "$1" nuspec.xml || { echo "::error::The package lacks $1"; exit 1; }; }
+          has "<version>$version</version>"
+          has '<authors>grywrm</authors>'
+          has '<license type="expression">Apache-2.0</license>'
+          has '<readme>README.md</readme>'
+          has 'url="https://github.com/kdsmith18542/dotproof"'
+          has "commit=\"$(git rev-parse HEAD)\""
+          has "<dependency id=\"BouncyCastle.Cryptography\" version=\"$bouncy\""
+          if [ "$(grep -c '<dependency ' nuspec.xml)" -ne 1 ]; then echo "::error::The package has more than one dependency."; exit 1; fi
+      - name: Record and verify a receipt with only the package installed
+        run: >-
+          dotnet run -c Release --project tests/DotProof.PackageTest --
+          tests/DotProof.Kernels.Tests/gate3-fixture.receipt.json tests/DotProof.Kernels.Tests/gate3-fixture.public-key.json
+
   # A receipt made on one machine must verify on another. Each of these runners replays every receipt the other
   # jobs wrote (x64, Arm64, macOS, Windows and WebAssembly), trusting only the public key that came with that set,
   # checks that no set verifies under another set's key, and runs the keygen, record and verify commands end to end.

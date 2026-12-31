@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Uses the DotProof package the way another project would: from a package folder, not from the source. It is not in
+    DotProof.slnx, because the package has to be packed first. The README's Package section has both commands.
+
+    nuget.config takes DotProof only from artifacts/packages. NuGet keeps an unpacked copy in artifacts/package-cache, so
+    delete that folder after packing the same version again.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotProof" Version="[$(Version)]" />
+  </ItemGroup>
+
+</Project>

@@ -7,6 +7,22 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
+    <!-- Used by both DotProof.Receipts and the DotProof package, which must ask for the same version. -->
+    <BouncyCastleVersion>2.7.0</BouncyCastleVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Version>0.1.0-preview.1</Version>
+    <Authors>grywrm</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/kdsmith18542/dotproof</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/kdsmith18542/dotproof</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <!-- Puts the commit in the package. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <!-- Symbols and source links go inside each library, so a debugger can fetch the exact source from GitHub. -->
+    <DebugType>embedded</DebugType>
+    <!-- Nothing is a package unless its project says so; only src/DotProof does. -->
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
