@@ -5,7 +5,7 @@ namespace DotProof.Model;
 
 /// <summary>
 /// A Llama model as Hugging Face publishes it: the shape and settings come from config.json, the weights from a
-/// safetensors file.
+/// safetensors file or several.
 /// </summary>
 /// <param name="Config">The shape and settings. The rotary layout is always <see cref="RopeLayout.Half"/>, the one Hugging Face's Llama files are written for.</param>
 /// <param name="StopTokens">config.json's eos_token_id, ascending; empty if it has none.</param>
@@ -88,7 +88,7 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
     /// a supported type, and nothing else may be, because an extra tensor (a bias, say) means the model computes something
     /// DotProof wouldn't. The one exception is rotary_emb.inv_freq, which old files store and the rotary base determines.
     /// </summary>
-    public static string? Problem(SafetensorsFile file, ModelConfig c)
+    public static string? Problem(ISafetensors file, ModelConfig c)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(c);

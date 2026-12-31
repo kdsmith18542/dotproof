@@ -31,6 +31,37 @@ public static class SyntheticSafetensors
         return QuantizedModel.FromSafetensors(file, HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(Config), activationBits: 8).Config);
     }
 
+    /// <summary>Loads the model from its shards.</summary>
+    public static QuantizedModel LoadSharded(string dtype)
+    {
+        (byte[] index, IReadOnlyDictionary<string, byte[]> shards) = Shards(dtype);
+        using var files = new ShardedSafetensors(index, name => new MemoryStream(shards[name]));
+        return QuantizedModel.FromSafetensors(files, HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(Config), activationBits: 8).Config);
+    }
+
+    /// <summary>The model split over <paramref name="count"/> files that each hold every so-many-th tensor, and their index.</summary>
+    public static (byte[] Index, IReadOnlyDictionary<string, byte[]> Shards) Shards(string dtype, int count = 3)
+    {
+        byte[] file = ModelFile(dtype);
+        using var whole = new SafetensorsFile(new MemoryStream(file));
+        var map = new List<string>();
+        var shards = new Dictionary<string, byte[]>();
+        for (int s = 0; s < count; s++)
+        {
+            string shard = $"model-{s + 1:D5}-of-{count:D5}.safetensors";
+            var entries = new List<string>();
+            var data = new MemoryStream();
+            foreach (SafetensorsTensor t in whole.Tensors.Values.OrderBy(t => t.Name, StringComparer.Ordinal).Where((_, i) => i % count == s))
+            {
+                entries.Add($"\"{t.Name}\":{{\"dtype\":\"{dtype}\",\"shape\":[{string.Join(',', t.Shape)}],\"data_offsets\":[{data.Length},{data.Length + t.Bytes}]}}");
+                data.Write(file, (int)t.Offset, (int)t.Bytes);
+                map.Add($"\"{t.Name}\":\"{shard}\"");
+            }
+            shards.Add(shard, Assemble($"{{{string.Join(',', entries)}}}", data.ToArray()));
+        }
+        return (Encoding.UTF8.GetBytes($"{{\"metadata\":{{\"total_size\":{shards.Values.Sum(f => (long)f.Length)}}},\"weight_map\":{{{string.Join(',', map)}}}}}"), shards);
+    }
+
     /// <summary>The model's safetensors file, with its tensors in name order as the reference writer puts them.</summary>
     public static byte[] ModelFile(string dtype)
     {

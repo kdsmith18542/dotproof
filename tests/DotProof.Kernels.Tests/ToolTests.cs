@@ -24,6 +24,9 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
             File.WriteAllBytes(In("tok.bin"), SyntheticModel.TokenizerFile());
             File.WriteAllBytes(In("model.safetensors"), SyntheticSafetensors.ModelFile("F32"));
             File.WriteAllText(In("config.json"), SyntheticSafetensors.Config);
+            (byte[] index, IReadOnlyDictionary<string, byte[]> shards) = SyntheticSafetensors.Shards("F32");
+            File.WriteAllBytes(In("model.safetensors.index.json"), index);
+            foreach ((string name, byte[] file) in shards) File.WriteAllBytes(In(name), file);
             File.Copy(Path.Combine(AppContext.BaseDirectory, "byte-level-tokenizer.json"), In("tokenizer.json"));
             foreach (string name in new[] { "public-key.json", "receipt.json", "receipt.json.ots", "blocks.txt" })
                 File.Copy(Path.Combine(AppContext.BaseDirectory, "gate3-fixture." + name), In("fixture." + name));
@@ -181,6 +184,18 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Assert.Contains("16-bit activations", _w.Ok($"record --key @keys/signing-key.json {model} --tokens 5,77 --steps 6 --out @hf.receipt.json"));
         _w.Ok($"verify {Trust} {model} @hf.receipt.json");
         Fails(1, "model files", $"verify {Trust} {Files} @hf.receipt.json");
+    }
+
+    [Fact]
+    public void A_hugging_face_model_in_shards_records_and_verifies()
+    {
+        const string rest = "--config @config.json --tokenizer @tokenizer.json", shards = "--model @model.safetensors.index.json " + rest;
+        _w.Ok($"record --key @keys/signing-key.json {shards} --tokens 5,77 --steps 6 --out @sharded.receipt.json");
+        _w.Ok($"verify {Trust} {shards} @sharded.receipt.json");
+        // The same weights in one file are other files.
+        Fails(1, "model files", $"verify {Trust} --model @model.safetensors {rest} @sharded.receipt.json");
+        File.WriteAllText(_w.In("lost.index.json"), "{\"weight_map\":{\"a\":\"lost.safetensors\"}}");
+        Fails(2, "lost.safetensors", $"verify {Trust} --model @lost.index.json {rest} @sharded.receipt.json");
     }
 
     [Theory]

@@ -49,6 +49,16 @@ Every record hash is SHA-256 over a binary encoding. The encoding starts with a 
 
 A step's logits are hashed as little-endian int32 values in Q16.16, one per vocabulary entry.
 
+## Checkpoint hash
+
+Receipts and manifests record the SHA-256 of the checkpoint file as `model_sha256`. For [weights in several files](models.md#weights-in-several-files), it is the SHA-256 of a list with one line per shard, sorted by name in ASCII order: the shard's SHA-256 in lower-case hex, two spaces, its name and a line feed. In a folder that holds only that model, this prints the same hash on Linux:
+
+```sh
+LC_ALL=C; sha256sum model-*.safetensors | sha256sum
+```
+
+The index isn't part of the hash, because each shard lists its own tensors.
+
 ## Model hash
 
 The model hash is SHA-256 over these parts in order, all little-endian:

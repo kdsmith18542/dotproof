@@ -29,7 +29,7 @@ public sealed record SafetensorsTensor(string Name, string DType, IReadOnlyList<
 /// </para>
 /// <para>Not safe to use from several threads at once, because reads share the stream's position.</para>
 /// </remarks>
-public sealed class SafetensorsFile : IDisposable
+public sealed class SafetensorsFile : ISafetensors
 {
     /// <summary>The largest header accepted, the same limit as the reference implementation.</summary>
     public const int MaxHeaderBytes = 100_000_000;
@@ -43,6 +43,9 @@ public sealed class SafetensorsFile : IDisposable
 
     /// <summary>Length of the whole file.</summary>
     public long Length { get; }
+
+    /// <summary>Length of the JSON header.</summary>
+    internal int HeaderBytes { get; private set; }
 
     /// <summary>Opens a file and checks its header. The file can't be opened for writing on Windows until this is disposed.</summary>
     public static SafetensorsFile Open(string path) =>
@@ -129,7 +132,7 @@ public sealed class SafetensorsFile : IDisposable
         ulong headerBytes = BinaryPrimitives.ReadUInt64LittleEndian(prefix);
         if (headerBytes > MaxHeaderBytes) throw new InvalidDataException($"The header claims {headerBytes} bytes; at most {MaxHeaderBytes} are allowed. Is this a safetensors file?");
         if (headerBytes > (ulong)(Length - 8)) throw new InvalidDataException($"The header claims {headerBytes} bytes, but only {Length - 8} follow.");
-        var json = new byte[headerBytes];
+        var json = new byte[HeaderBytes = (int)headerBytes];
         Fill(json);
         if (json.Length == 0 || json[0] != (byte)'{') throw new InvalidDataException("The header doesn't start with a JSON object.");
 

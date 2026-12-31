@@ -44,7 +44,7 @@ public sealed class FloatReference
 
     /// <summary>A Hugging Face Llama's float weights, all in memory as float32.</summary>
     /// <param name="maxPositions">Positions the key/value cache holds, 1 to the context length; 0 means the context length.</param>
-    public static FloatReference FromSafetensors(SafetensorsFile file, ModelConfig config, int maxPositions = 0, int maxThreads = 1)
+    public static FloatReference FromSafetensors(ISafetensors file, ModelConfig config, int maxPositions = 0, int maxThreads = 1)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(config);
