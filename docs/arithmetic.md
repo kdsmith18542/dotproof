@@ -6,7 +6,7 @@ DotProof runs a model with integer arithmetic only. Integer sums are exact in an
 
 | Format | Type | Value | Used for |
 | --- | --- | --- | --- |
-| int8 | `sbyte` | an integer from -127 to 127 | weights and rounded activations |
+| int8 | `sbyte` | an integer from -128 to 127 | weights and rounded activations |
 | Q16.16 | `int` | raw / 2^16, range ±32768, step about 1.5e-5 | activations, norm gains, attention scores, logits |
 | Q2.30 | `int` | raw / 2^30 | softmax probabilities |
 | Q32.32 | `long` | raw / 2^32 | the RMSNorm ε |
