@@ -1,5 +1,9 @@
 # DotProof
 
+[![CI](https://img.shields.io/github/actions/workflow/status/kdsmith18542/dotproof/gate0.yml?branch=main&label=CI)](https://github.com/kdsmith18542/dotproof/actions/workflows/gate0.yml?query=branch%3Amain)
+[![License](https://img.shields.io/github/license/kdsmith18542/dotproof)](LICENSE)
+[![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)](https://dotnet.microsoft.com/download/dotnet/11.0)
+
 Run a small language model and get a signed receipt that anyone can check by running it again.
 
 DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and WebAssembly all produce exactly the same bits. A receipt records every step of a run in a signed hash chain. Anyone with the same model files can recompute the run on a different machine, and any difference means the receipt is wrong.
