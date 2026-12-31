@@ -1,0 +1,144 @@
+name: release
+
+# Publishes DotProof, DotProof.Contracts and DotProof.Tool to NuGet. It only starts by hand, from main, and without "publish"
+# ticked it checks everything and stops. It publishes the package files that gate0.yml built and tested for the same commit,
+# so nothing is built here. The Releases section of docs/development.md has the steps and the one-time setup.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as in Directory.Build.props
+        required: true
+        type: string
+      publish:
+        description: Publish to NuGet. A published version can be hidden, but never deleted or replaced.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    name: check the release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.ci.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Find the CI run that tested this commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Releases are made from main, not $GITHUB_REF."; exit 1; fi
+          run=$(gh run list -R "$GITHUB_REPOSITORY" -w gate0.yml -b main -e push -c "$GITHUB_SHA" -s success -L 1 --json databaseId --jq '.[].databaseId')
+          if [ -z "$run" ]; then echo "::error::gate0 hasn't passed on main for $GITHUB_SHA. Wait for it, or run it again."; exit 1; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: packages
+          run-id: ${{ steps.ci.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Check the version, the packages and the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?$ ]] || fail "$VERSION isn't a version number."
+          diff <(ls packages | LC_ALL=C sort) <(printf '%s\n' "DotProof.$VERSION.nupkg" "DotProof.Contracts.$VERSION.nupkg" "DotProof.Tool.$VERSION.nupkg" | LC_ALL=C sort) ||
+            fail "The packages aren't the three expected ones at version $VERSION."
+          for p in packages/*.nupkg; do
+            unzip -p "$p" '*.nuspec' > nuspec.xml
+            grep -qF "<version>$VERSION</version>" nuspec.xml || fail "$p has another version."
+            grep -qF "commit=\"$GITHUB_SHA\"" nuspec.xml || fail "$p was built from another commit."
+          done
+          for id in dotproof dotproof.contracts dotproof.tool; do
+            status=$(curl -sS --retry 4 -o versions.json -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/$id/index.json")
+            case $status in
+              404) ;;
+              200) ! jq -e --arg v "$VERSION" '.versions | index($v)' versions.json > /dev/null ||
+                     fail "NuGet already has $id $VERSION. If an earlier release stopped halfway, use \"Re-run failed jobs\" on that run." ;;
+              *) fail "NuGet answered $status for $id." ;;
+            esac
+          done
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
+          ! grep -qxF "refs/tags/v$VERSION" <<< "$refs" || fail "The tag v$VERSION already exists."
+          awk -v h="## $VERSION" '/^## /{on = ($0 == h); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || fail "CHANGELOG.md has no section for $VERSION."
+          {
+            echo "## DotProof $VERSION"
+            echo
+            echo "From commit $GITHUB_SHA, tested by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${{ steps.ci.outputs.run }})."
+            echo
+            echo '```'
+            (cd packages && sha256sum *.nupkg)
+            echo '```'
+            cat notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+
+  publish:
+    name: publish to NuGet
+    needs: check
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    # NuGet's trusted publishing policy names this file and this environment, so no API key is stored anywhere.
+    environment: nuget
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: packages
+          run-id: ${{ needs.check.outputs.run }}
+          github-token: ${{ github.token }}
+      # Gives a key that works for an hour.
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      # DotProof goes first, because DotProof.Contracts depends on it. If a push fails, "Re-run failed jobs" skips those already there.
+      - name: Push the packages
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for id in DotProof DotProof.Contracts DotProof.Tool; do
+            dotnet nuget push "packages/$id.$VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
+
+  github-release:
+    name: tag and GitHub release
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Create the release and its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "DotProof $VERSION" --notes-file notes.md "${prerelease[@]}"

@@ -4,7 +4,13 @@ The `dotproof` command runs a small language model and writes a signed receipt t
 
 DotProof runs Llama-type models with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
 
-The tool needs .NET 10 or .NET 11.
+## Install
+
+You need the .NET SDK, version 10 or 11.
+
+```sh
+dotnet tool install --global DotProof.Tool --prerelease
+```
 
 ## A first receipt
 

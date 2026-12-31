@@ -15,20 +15,29 @@ DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and 
 - **Contracts for tool calls.** Plan an agent's tool calls in F#, and check what they can cost and send before anything runs.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 
-DotProof is a command-line tool, `dotproof`, and a library, both for .NET 10 and .NET 11. It is in preview: options and the API may change, and no package has been published yet.
+DotProof is a command-line tool, `dotproof`, and a library, both for .NET 10 and .NET 11. It is in preview: options and the API may change. The [changelog](CHANGELOG.md) lists what each version has.
 
-## Quick start
+## Install
 
-Until the first release, build the tool from this repository. You need the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0), or the .NET 10 SDK with the environment variable `DotProofTfm` set to `net10.0`.
+You need the [.NET SDK](https://dotnet.microsoft.com/download), version 10 or 11. Install the `dotproof` command:
 
 ```sh
-git clone https://github.com/kdsmith18542/dotproof
-cd dotproof
-dotnet pack src/DotProof.Tool -c Release -o artifacts/packages
-dotnet tool install --global DotProof.Tool --prerelease --source artifacts/packages
+dotnet tool install --global DotProof.Tool --prerelease
 ```
 
-From the first release on, `dotnet tool install --global DotProof.Tool --prerelease` will be enough.
+Or add a library to your project:
+
+```sh
+# Run models, and record and verify receipts
+dotnet add package DotProof --prerelease
+
+# Write contracts for tool calls in F#
+dotnet add package DotProof.Contracts --prerelease
+```
+
+If NuGet doesn't have [the first preview](https://www.nuget.org/packages/DotProof.Tool) yet, or you want the latest code, [build the packages](docs/development.md#packages) from this repository.
+
+## Quick start
 
 Make and check a first receipt with a small built-in test model. Its weights are random, so its text has no meaning.
 

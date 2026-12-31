@@ -22,6 +22,7 @@
     <Authors>grywrm</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/kdsmith18542/dotproof</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/kdsmith18542/dotproof/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <RepositoryUrl>https://github.com/kdsmith18542/dotproof</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <!-- Puts the commit in the package. -->

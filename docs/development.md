@@ -180,6 +180,12 @@ All are built for .NET 10 and .NET 11, or for one version when `DotProofTfm` is 
 dotnet pack -c Release -o artifacts/packages
 ```
 
+To install the tool from there, for every folder on this machine:
+
+```sh
+dotnet tool install --global DotProof.Tool --prerelease --source artifacts/packages
+```
+
 To test the library package, record and verify a receipt with only the package installed. NuGet keeps an unpacked copy in `artifacts/package-cache`, so delete that folder before testing the same version again.
 
 ```sh
@@ -193,3 +199,30 @@ dotnet tool install DotProof.Tool --prerelease --source artifacts/packages --too
 PATH="$PWD/artifacts/tool:$PATH" bash tests/tool-test.sh
 dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
 ```
+
+## Releases
+
+`.github/workflows/release.yml` publishes the three packages to NuGet. It only starts by hand. It takes the package files that CI built and tested for the newest commit on `main`, so what is published is exactly what was tested.
+
+1. In a pull request, set the version in `Directory.Build.props` and add a section for it to `CHANGELOG.md`. Its heading must be the version alone.
+2. After merging, wait until CI passes on `main`.
+3. Rehearse. This checks the version, packages and notes, and publishes nothing:
+
+   ```sh
+   gh workflow run release.yml -f version=0.1.0-preview.1
+   ```
+
+4. Publish. A version on NuGet can be hidden, but never deleted or replaced.
+
+   ```sh
+   gh workflow run release.yml -f version=0.1.0-preview.1 -f publish=true
+   ```
+
+The workflow then tags the commit and makes a GitHub release with the notes. If a push fails halfway, choose "Re-run failed jobs" on that run instead of starting another.
+
+### One-time setup
+
+NuGet's [trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) gives the workflow a key that lasts an hour, so no API key is stored.
+
+- On nuget.org, add a trusted publishing policy: repository owner `kdsmith18542`, repository `dotproof`, workflow file `release.yml`, environment `nuget`. It must allow new packages whose names match `DotProof*`.
+- On GitHub, set the repository variable `NUGET_USER` to the nuget.org username, not the email address, and make an environment named `nuget` that only `main` can use.
