@@ -46,13 +46,15 @@ public sealed record MemoryUse(
 /// <param name="RunTilesRead">Tiles read to set up and run the longest run.</param>
 /// <param name="CheckBytesRead">Bytes read by one full check of the tiles (<see cref="TiledWeights.Sha256"/>), which recording and verifying a receipt do once.</param>
 /// <param name="CheckTilesRead">Tiles read by that check.</param>
+/// <param name="MatMulMacs">Multiply-adds in matrices. This, the other counts and their sums are <see cref="long.MaxValue"/> if they are larger than that, and then fit no limit.</param>
+/// <param name="AttentionMacs">Multiply-adds in attention.</param>
 /// <param name="MaxNewTokensWithinMacs">With a MAC limit: the most tokens that fit it (0 if not even one does); otherwise the longest run.</param>
 public sealed record BudgetPlan(
     bool Fits, string Reason, int ResidentLayers, int PrefillChunk, int Positions, MemoryUse Memory, long MinimumBytes,
     long MatMulMacs, long AttentionMacs, long ForwardCalls, long RunBytesRead, long RunTilesRead, long CheckBytesRead, long CheckTilesRead,
     int MaxNewTokensWithinMacs)
 {
-    public long TotalMacs => MatMulMacs + AttentionMacs;
+    public long TotalMacs => BudgetPlanner.Saturate((Int128)MatMulMacs + AttentionMacs);
 }
 
 /// <summary>
@@ -110,7 +112,7 @@ public static class BudgetPlanner
                 else hi = mid - 1;
             }
             BudgetPlan plan = Describe(c, tileBytes, run, budget, resident, lo, true, "fits", minimum);
-            if (budget.MaxMacs is long cap && plan.TotalMacs > cap)
+            if (budget.MaxMacs is long cap && !FitsMacs(plan.TotalMacs, cap))
                 return plan with
                 {
                     Fits = false,
@@ -149,7 +151,7 @@ public static class BudgetPlanner
     public static MemoryUse Memory(ModelConfig c, int tileBytes, RunShape run, int residentLayers, int prefillChunk)
     {
         int positions = Generator.PositionsNeeded(run.PromptTokens, run.MaxNewTokens, c.SeqLen);
-        int m = Math.Clamp(prefillChunk, 1, Math.Max(1, BatchableTokens(c, run))); // rows in the largest batch
+        long m = Math.Clamp(prefillChunk, 1, Math.Max(1, BatchableTokens(c, run))); // rows in the largest batch
         long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim, vocab = c.VocabSize;
         long matrix = vocab * dim + 8 * vocab;
         long layer = TileLayout.LayerBytes(c);
@@ -170,10 +172,16 @@ public static class BudgetPlanner
             Sampler: run.Sampling ? 2 * 4 * vocab : 0);
     }
 
+    /// <summary>The count, or <see cref="long.MaxValue"/> if it is larger. A count that wrapped around could pass a limit.</summary>
+    internal static long Saturate(Int128 count) => count > long.MaxValue ? long.MaxValue : (long)count;
+
+    /// <summary>Whether a number of multiply-adds is within a limit. One too large to count never is, even if there is no higher limit.</summary>
+    internal static bool FitsMacs(long macs, long limit) => macs <= limit && macs < long.MaxValue;
+
     /// <summary>Multiply-adds for a run that processes a <paramref name="promptTokens"/>-token prompt and generates <paramref name="steps"/> tokens.</summary>
     public static (long MatMul, long Attention, long Total) Macs(ModelConfig c, int promptTokens, int steps)
     {
-        long rows = promptTokens + steps - 1; // the last token is sampled, never run
+        long rows = (long)promptTokens + steps - 1; // the last token is sampled, never run
         return Forward(c, rows, logitsComputed: steps);
     }
 
@@ -181,15 +189,15 @@ public static class BudgetPlanner
     /// Multiply-adds to recompute receipt step <paramref name="step"/> on its own: one forward pass over its
     /// (<paramref name="promptTokens"/> + step)-token prefix, as <c>ReplayMode.Steps</c> does.
     /// </summary>
-    public static long StepMacs(ModelConfig c, int promptTokens, int step) => Forward(c, promptTokens + step, logitsComputed: 1).Total;
+    public static long StepMacs(ModelConfig c, int promptTokens, int step) => Forward(c, (long)promptTokens + step, logitsComputed: 1).Total;
 
     private static (long MatMul, long Attention, long Total) Forward(ModelConfig c, long rows, long logitsComputed)
     {
-        long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
-        long perRow = c.Layers * (2 * dim * dim + 2 * kv * dim + 3 * dim * hid);
-        long matMul = (rows * perRow + logitsComputed * c.VocabSize * dim) * (c.Settings.ActivationBits / 8);
-        long attention = c.Layers * 2 * dim * (rows * (rows + 1) / 2); // row at position t attends to t + 1 positions, head size × heads = dim
-        return (matMul, attention, matMul + attention);
+        Int128 dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
+        Int128 perRow = c.Layers * (2 * dim * dim + 2 * kv * dim + 3 * dim * hid);
+        Int128 matMul = (rows * perRow + logitsComputed * c.VocabSize * dim) * (c.Settings.ActivationBits / 8);
+        Int128 attention = c.Layers * 2 * dim * ((Int128)rows * (rows + 1) / 2); // row at position t attends to t + 1 positions, head size × heads = dim
+        return (Saturate(matMul), Saturate(attention), Saturate(matMul + attention));
     }
 
     /// <summary>Tokens the longest run generates: the limit, or fewer if the context fills first.</summary>
@@ -201,7 +209,7 @@ public static class BudgetPlanner
         int steps = Math.Max(1, Steps(c, run));
         int known = BatchableTokens(c, run);
         chunk = Math.Clamp(chunk, 1, known);
-        long calls = (known + chunk - 1) / chunk + (run.Replay ? 0 : steps - 1);
+        long calls = ((long)known + chunk - 1) / chunk + (run.Replay ? 0 : steps - 1);
         (long matMul, long attention, _) = Macs(c, p, steps);
 
         // Store reads: the always-resident tensors and resident layers once, then the streamed layers.
@@ -213,8 +221,8 @@ public static class BudgetPlanner
         long layerTiles = Enumerable.Range(TileLayout.FirstTensorOfLayer(0), 9).Sum(Tiles);
         int streamed = c.Layers - resident;
         long loads = streamed == 0 ? 0 : streamed == 1 ? 1 : streamed * calls;
-        long runBytes = fixedParts.Sum(Bytes) + (resident + loads) * layerBytes;
-        long runTiles = fixedParts.Sum(Tiles) + (resident + loads) * layerTiles;
+        long runBytes = Saturate(fixedParts.Sum(Bytes) + (Int128)(resident + loads) * layerBytes);
+        long runTiles = Saturate(fixedParts.Sum(Tiles) + (Int128)(resident + loads) * layerTiles);
         long checkBytes = Enumerable.Range(0, tensors.Count).Sum(Bytes);
         long checkTiles = Enumerable.Range(0, tensors.Count).Sum(Tiles);
 
@@ -225,7 +233,7 @@ public static class BudgetPlanner
             while (lo < hi)
             {
                 int mid = lo + (hi - lo + 1) / 2;
-                if (Macs(c, p, mid).Total <= cap) lo = mid;
+                if (FitsMacs(Macs(c, p, mid).Total, cap)) lo = mid;
                 else hi = mid - 1;
             }
             withinMacs = lo;
@@ -261,7 +269,7 @@ public static class SpotCheck
         foreach (int s in order)
         {
             long cost = BudgetPlanner.StepMacs(c, promptTokens, s);
-            if (used + cost > macBudget) continue;
+            if (!BudgetPlanner.FitsMacs(cost, macBudget - used)) continue; // the subtraction can't overflow, unlike used + cost
             used += cost;
             chosen.Add(s);
         }

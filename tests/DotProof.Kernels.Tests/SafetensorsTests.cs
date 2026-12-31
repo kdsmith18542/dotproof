@@ -298,6 +298,9 @@ public class SafetensorsTests
             "\"rope_parameters\":{\"rope_type\":\"default\",\"rope_theta\":10000.0}", "\"rope_theta\":10000,\"rope_parameters\":{\"rope_theta\":10000}", "\"mlp_bias\":false", "\"anything\":[{}]" })
             Assert.Equal(m.Config, Config(Minimal[..^1] + "," + same + "}").Config);
         Assert.Equal(500_000, Config(Minimal[..^1] + ",\"rope_parameters\":{\"rope_type\":\"default\",\"rope_theta\":500000.0}}").Config.Settings.RopeBase);
+        // Left out or null, ε is what Hugging Face's Llama uses: the same settings, and so the same hashes, as writing it.
+        foreach (string eps in new[] { "", ",\"rms_norm_eps\":null", ",\"rms_norm_eps\":1e-06", ",\"rms_norm_eps\":0.000001" })
+            Assert.Equal(m.Config, Config(Minimal.Replace(",\"rms_norm_eps\":1e-6", eps)).Config);
         Assert.Equal([2, 7], Config(Minimal[..^1] + ",\"eos_token_id\":[7,2,7]}").StopTokens);
     }
 
@@ -340,7 +343,8 @@ public class SafetensorsTests
     [InlineData("1e-6", "1")]
     [InlineData("1e-6", "-1e-6")]
     [InlineData("1e-6", "1e999")]
-    [InlineData("1e-6", "null")]
+    [InlineData("1e-6", "\"1e-6\"")]
+    [InlineData("1e-6", "true")]
     [InlineData("{", "[")]
     public void Broken_configs_are_refused(string from, string to) =>
         Assert.Throws<InvalidDataException>(() => Config(Minimal.Replace(from, to)));
