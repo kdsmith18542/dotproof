@@ -68,7 +68,7 @@ dotproof record --key keys/signing-key.json \
 
 The empty `<think>` block makes the model answer without reasoning first.
 
-Qwen3 differs from Llama in two ways that DotProof supports: each head's queries and keys are [normalized](arithmetic.md#running-a-model), and the head size can differ from dim / heads. The larger dense Qwen3 models have the same design, but they haven't been tested. Mixture-of-experts models (`qwen3_moe`) aren't supported.
+Qwen3 differs from Llama in two ways that DotProof supports: each head's queries and keys are [normalized](arithmetic.md#running-a-model), and the head size can differ from dim / heads. See [its accuracy](performance.md#qwen3-06b). The larger dense Qwen3 models have the same design, but they haven't been tested. Mixture-of-experts models (`qwen3_moe`) aren't supported.
 
 ## Hugging Face tokenizers
 

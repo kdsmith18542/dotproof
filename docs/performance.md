@@ -1,6 +1,6 @@
 # Accuracy and speed
 
-Measurements with [SmolLM2-135M](models.md#smollm2-135m). They compare the two kinds of [activation rounding](arithmetic.md#activation-rounding): 16-bit, the default for Hugging Face models, and 8-bit.
+Measurements with [SmolLM2-135M](models.md#smollm2-135m), and the accuracy of [Qwen3-0.6B](models.md#qwen3-06b). They compare the two kinds of [activation rounding](arithmetic.md#activation-rounding): 16-bit, the default for Hugging Face models, and 8-bit.
 
 ## Accuracy
 
@@ -21,6 +21,17 @@ To repeat the measurement:
 dotnet run -c Release --project tools/DotProof.SmolLM2 -- --fetch \
   --accuracy tests/DotProof.Kernels.Tests/smollm2-accuracy.txt --weights-only
 ```
+
+### Qwen3-0.6B
+
+The same six texts, 1,712 predictions with [Qwen3-0.6B](models.md#qwen3-06b)'s tokenizer, measured with the library's `Accuracy` class:
+
+| | Float weights | Only the weights rounded to int8 | DotProof, 16-bit activations | DotProof, 8-bit activations |
+| --- | --- | --- | --- | --- |
+| Same top token as the float model | | 96.7% | 96.7% | 89.4% |
+| Loss per token, nats | 2.4812 | 2.4860 | 2.4858 | 2.5102 |
+| Perplexity | 11.96 | 12.01 | 12.01 | 12.31 |
+| Next token right | 808 | 812 | 812 | 813 |
 
 ## Speed
 

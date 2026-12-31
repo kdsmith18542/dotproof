@@ -110,7 +110,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 | [Tiles and memory budgets](docs/tiles.md) | tiles, manifests, the planner and the tile cache |
 | [Arithmetic](docs/arithmetic.md) | number formats, kernels, rounding and exactness bounds |
 | [File and hash formats](docs/formats.md) | format names, versions, hashes and seals |
-| [Accuracy and speed](docs/performance.md) | measurements with SmolLM2-135M |
+| [Accuracy and speed](docs/performance.md) | measurements with SmolLM2-135M and Qwen3-0.6B |
 | [Development](docs/development.md) | building, testing, WebAssembly and packaging |
 
 ## Security
