@@ -104,6 +104,42 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     public void Without_a_real_command_the_exit_code_is_2(string line, string message) => Fails(2, message, line);
 
     [Fact]
+    public void Contracts_and_their_runs_are_checked()
+    {
+        var key = ReceiptFile.ReadSigningKey(File.ReadAllText(_w.In("keys/signing-key.json")));
+        (PlanContract contract, SealedContractRun run, SealedReceipt receipt) = ContractTests.Example(key);
+        File.WriteAllText(_w.In("c.contract.json"), ContractFile.Write(contract));
+        File.WriteAllText(_w.In("tight.contract.json"), ContractFile.Write(contract with { Policy = contract.Policy with { MaxCostMicroUsd = 1 } }));
+        File.WriteAllText(_w.In("other.contract.json"), ContractFile.Write(contract with { Name = "other" }));
+        File.WriteAllText(_w.In("c.run.json"), ContractFile.WriteRun(run));
+        File.WriteAllText(_w.In("stopped.run.json"), ContractFile.WriteRun(key.Seal(run.Run with { Calls = [.. run.Run.Calls.Take(2)] })));
+        File.WriteAllText(_w.In("c.receipt.json"), ReceiptFile.Write(receipt));
+
+        string report = _w.Ok("check-contract --verbose @c.contract.json");
+        Assert.Contains("costs at most $0.012 (limit $0.02)", report);
+        Assert.Contains("sends data up to internal (limit internal)", report);
+        Assert.Contains("trusts these steps to lower sensitivity: review", report);
+        Assert.Contains("step draft: draft, result personal", report);
+        Fails(1, "the plan can cost $0.012; the policy's limit is $0.000001", "check-contract @c.contract.json @tight.contract.json");
+        Fails(2, "at least one contract file", "check-contract");
+        Fails(2, "Not a contract", "check-contract @c.run.json");
+
+        string verify = $"verify-run {Trust} --contract @c.contract.json";
+        string passed = _w.Ok($"{verify} --receipts @c.receipt.json @c.run.json");
+        Assert.Contains("The run made all 5 call(s) of reply.", passed);
+        Assert.Contains("No model was run", passed);
+        Assert.Contains("The run stopped after 2 of 5 call(s)", _w.Ok($"{verify} @stopped.run.json"));
+        Assert.Contains("every step was recomputed", _w.Ok($"verify {Trust} --synthetic @c.receipt.json"));
+        Fails(1, "was not given", $"{verify} @c.run.json");
+        Fails(1, "belong to no call", $"{verify} --receipts @c.receipt.json @stopped.run.json");
+        Fails(1, "contract hash", $"verify-run {Trust} --contract @other.contract.json @c.run.json");
+        Fails(1, "trusted key", $"verify-run --trust @other/public-key.json --contract @c.contract.json --receipts @c.receipt.json @c.run.json");
+        Fails(1, "FAIL", $"{verify} @file.receipt.json");
+        Fails(2, "exactly one run record", verify);
+        Fails(2, "--contract is required", $"verify-run {Trust} @c.run.json");
+    }
+
+    [Fact]
     public void The_first_receipt_in_the_help_works()
     {
         _w.Ok("record --key @keys/signing-key.json --synthetic --prompt Once --out @first.receipt.json");

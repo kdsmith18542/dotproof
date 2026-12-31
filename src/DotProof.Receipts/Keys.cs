@@ -101,6 +101,13 @@ public sealed class ReceiptSigningKey
         return new(link, Sign(SealDomain.Link, ReceiptLinkFormat.Hash(link)));
     }
 
+    /// <summary>Seals the record of a contract's run, in the contract-run domain.</summary>
+    public SealedContractRun Seal(ContractRun run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        return new(run, Sign(SealDomain.ContractRun, ContractRunFormat.Hash(run)));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -128,6 +135,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
     public static readonly SealDomain Rotation = new(RotationFormat.SealTag, RotationFormat.MlDsaContext);
     public static readonly SealDomain Revocation = new(RevocationFormat.SealTag, RevocationFormat.MlDsaContext);
     public static readonly SealDomain Link = new(ReceiptLinkFormat.SealTag, ReceiptLinkFormat.MlDsaContext);
+    public static readonly SealDomain ContractRun = new(ContractRunFormat.SealTag, ContractRunFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>

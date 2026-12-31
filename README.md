@@ -12,6 +12,7 @@ DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and 
 - **Signed receipts.** Each receipt carries both an ML-DSA-65 (post-quantum) and an Ed25519 signature, and both must be valid.
 - **Replay verification.** Recompute a whole run, a few chosen steps, or check the signatures alone.
 - **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
+- **Contracts for tool calls.** Plan an agent's tool calls in F#, and check what they can cost and send before anything runs.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 
 DotProof is a command-line tool, `dotproof`, and a library, both for .NET 10 and .NET 11. It is in preview: options and the API may change, and no package has been published yet.
@@ -55,7 +56,7 @@ dotproof verify --trust keys/public-key.json --model-dir models story.receipt.js
 
 Keep `keys/signing-key.json` private. Give `keys/public-key.json` to the people who will verify your receipts. The [command-line reference](docs/command-line.md) lists every command and option.
 
-To use DotProof from C#, see the [library example](src/DotProof/README.md#record-and-verify).
+To use DotProof from C#, see the [library example](src/DotProof/README.md#record-and-verify). To write contracts for tool calls in F#, see [DotProof.Contracts](src/DotProof.Contracts/README.md).
 
 ## Supported models
 
@@ -94,6 +95,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 | [Command-line reference](docs/command-line.md) | every command and option of `dotproof` |
 | [Models](docs/models.md) | model files, settings, tokenizers and stop tokens |
 | [Receipts](docs/receipts.md) | what a receipt holds, verification, links and timestamps |
+| [Contracts](docs/contracts.md) | plans of tool calls, their policies and the records of their runs |
 | [Keys](docs/keys.md) | encrypted keys, rotation and revocation |
 | [Tiles and memory budgets](docs/tiles.md) | tiles, manifests, the planner and the tile cache |
 | [Arithmetic](docs/arithmetic.md) | number formats, kernels, rounding and exactness bounds |

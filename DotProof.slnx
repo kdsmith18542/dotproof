@@ -1,12 +1,14 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DotProof/DotProof.csproj" />
+    <Project Path="src/DotProof.Contracts/DotProof.Contracts.fsproj" />
     <Project Path="src/DotProof.Kernels/DotProof.Kernels.csproj" />
     <Project Path="src/DotProof.Model/DotProof.Model.csproj" />
     <Project Path="src/DotProof.Receipts/DotProof.Receipts.csproj" />
     <Project Path="src/DotProof.Tool/DotProof.Tool.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/DotProof.Contracts.Tests/DotProof.Contracts.Tests.fsproj" />
     <Project Path="tests/DotProof.Kernels.Tests/DotProof.Kernels.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">

@@ -1,6 +1,6 @@
 # Keys
 
-A signing key is a pair of private keys, ML-DSA-65 and Ed25519, that are always used together. Its key id is a SHA-256 over both public keys. The same key signs receipts, manifests, rotations, revocations and links.
+A signing key is a pair of private keys, ML-DSA-65 and Ed25519, that are always used together. Its key id is a SHA-256 over both public keys. The same key signs receipts, manifests, rotations, revocations, links and contract runs.
 
 `keygen` writes two files:
 

@@ -46,6 +46,7 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Hugging Face Ll
 | `rotate`, `revoke` | hand trust from one key to another, or withdraw it |
 | `link` | states that one receipt follows another |
 | `stamp`, `upgrade` | timestamp a file with OpenTimestamps |
+| `check-contract`, `verify-run` | check a plan of tool calls, and the signed record of its run |
 | `tiles`, `plan`, `verify-manifest` | split a model into hashed tiles, to run it within a memory budget |
 
 `dotproof COMMAND --help` lists a command's options. The [command-line reference](https://github.com/kdsmith18542/dotproof/blob/main/docs/command-line.md) has more examples.

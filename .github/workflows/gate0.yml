@@ -183,7 +183,7 @@ jobs:
           path: manifests-wasm-${{ matrix.mode }}
           if-no-files-found: error
 
-  # The NuGet packages: packing the solution must give DotProof and DotProof.Tool and nothing else, with the right contents, and a
+  # The NuGet packages: packing the solution must give DotProof, DotProof.Contracts and DotProof.Tool and nothing else, with the right contents, and a
   # project that has only the DotProof package must be able to record and verify a receipt. Nothing is published.
   package:
     name: package
@@ -202,8 +202,9 @@ jobs:
           version=$(dotnet msbuild src/DotProof -getProperty:Version)
           bouncy=$(dotnet msbuild src/DotProof -getProperty:BouncyCastleVersion)
           package=artifacts/packages/DotProof.$version.nupkg
+          contracts=artifacts/packages/DotProof.Contracts.$version.nupkg
           tool=artifacts/packages/DotProof.Tool.$version.nupkg
-          diff <(ls artifacts/packages | LC_ALL=C sort) <(printf '%s\n' "$(basename "$package")" "$(basename "$tool")" | LC_ALL=C sort) || { echo "::error::Expected only DotProof and DotProof.Tool."; exit 1; }
+          diff <(ls artifacts/packages | LC_ALL=C sort) <(printf '%s\n' "$(basename "$package")" "$(basename "$contracts")" "$(basename "$tool")" | LC_ALL=C sort) || { echo "::error::Expected only DotProof, DotProof.Contracts and DotProof.Tool."; exit 1; }
           diff <(unzip -Z1 "$package" | grep -E '^lib/|\.md$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The package's files differ."; exit 1; }
           README.md
           lib/net10.0/DotProof.Kernels.dll
@@ -212,6 +213,13 @@ jobs:
           lib/net11.0/DotProof.Kernels.dll
           lib/net11.0/DotProof.Model.dll
           lib/net11.0/DotProof.Receipts.dll
+          EOF
+          diff <(unzip -Z1 "$contracts" | grep -E '^lib/|\.md$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The contracts package's files differ."; exit 1; }
+          README.md
+          lib/net10.0/DotProof.Contracts.dll
+          lib/net10.0/DotProof.Contracts.xml
+          lib/net11.0/DotProof.Contracts.dll
+          lib/net11.0/DotProof.Contracts.xml
           EOF
           diff <(unzip -Z1 "$tool" | grep -E '^tools/|\.(md|txt)$' | LC_ALL=C sort) - <<'EOF' || { echo "::error::The tool package's files differ."; exit 1; }
           README.md
@@ -234,7 +242,7 @@ jobs:
           tools/net11.0/any/DotnetToolSettings.xml
           EOF
           has() { grep -qF -- "$1" nuspec.xml || { echo "::error::The package lacks $1"; exit 1; }; }
-          for p in "$tool" "$package"; do
+          for p in "$tool" "$contracts" "$package"; do
             unzip -p "$p" '*.nuspec' | tee nuspec.xml
             has "<version>$version</version>"
             has '<authors>grywrm</authors>'
@@ -243,6 +251,9 @@ jobs:
             has 'url="https://github.com/kdsmith18542/dotproof"'
             has "commit=\"$(git rev-parse HEAD)\""
           done
+          # The contracts package must depend on the DotProof package, not on its projects, which aren't published.
+          unzip -p "$contracts" '*.nuspec' | grep -o '<dependency id="[^"]*"' | LC_ALL=C sort | uniq -c | sed 's/^ *//' |
+            diff - <(printf '2 <dependency id="%s"\n' DotProof FSharp.Core) || { echo "::error::The contracts package's dependencies differ."; exit 1; }
           # The rest is about the DotProof package, whose nuspec was read last.
           has '<group targetFramework="net10.0">'
           has '<group targetFramework="net11.0">'
