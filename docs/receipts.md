@@ -97,4 +97,4 @@ The verifier trusts this list as it trusts the public key. Take the headers from
 - The files are standard `.ots` files, so other OpenTimestamps clients can create, complete and check them. `stamp` works on any file.
 - SHA-256 is the only hash DotProof accepts in a proof.
 - With `--timestamps`, every receipt must have a finished proof, and every proof must belong to one of the receipts.
-- `stamp` posts a hash of the file's hash and a random number to four public calendars. `upgrade` contacts only those calendars' operators, or calendars named with `--calendars`. `verify` works offline.
+- `stamp` posts a hash of the file's hash and a random number to four public calendars. `upgrade` contacts only those calendars' operators, and calendars named with `--calendars`. `verify` works offline.

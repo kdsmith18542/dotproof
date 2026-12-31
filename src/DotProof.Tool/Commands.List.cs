@@ -126,7 +126,7 @@ internal sealed partial class Commands
 
         new("upgrade", "Finish timestamps once they are in a Bitcoin block.",
             "[--calendars URL,URL] FILE.ots...",
-            [new OptionGroup("Options", Calendar)],
+            [new OptionGroup("Options", Calendar with { Help = "OpenTimestamps calendars to ask besides the usual public ones, if the timestamp waits for them" })],
             ["upgrade story.receipt.json.ots"], c => c.Upgrade(),
             "Needs the network. Exits with code 1 while any timestamp is still waiting.", Files: true),
 
