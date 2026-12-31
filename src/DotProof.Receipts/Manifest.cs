@@ -161,9 +161,7 @@ public static class ManifestFile
     /// </summary>
     public static SealedManifest Read(string json)
     {
-        ManifestDto dto;
-        try { dto = JsonSerializer.Deserialize(json, ManifestJson.Default.ManifestDto) ?? throw new InvalidDataException("Empty manifest."); }
-        catch (JsonException e) { throw new InvalidDataException($"Not a manifest: {e.Message}", e); }
+        ManifestDto dto = ReceiptFile.Parse(json, ManifestJson.Default.ManifestDto, "Not a manifest", "Empty manifest.");
         if (dto.Format is not (ManifestFormat.Format or ManifestFormat.Format2)) throw new InvalidDataException($"Unknown manifest format {dto.Format ?? "(none)"}.");
         ConfigDto cd = Need(dto.Config, "config");
         var config = new ModelConfig(cd.Dim, cd.HiddenDim, cd.Layers, cd.Heads, cd.KvHeads, cd.VocabSize, cd.SeqLen, cd.SharedClassifier);
@@ -181,7 +179,7 @@ public static class ManifestFile
             if (config.Heads <= 0 || cd.HeadSize != config.HeadSize)
                 throw new InvalidDataException($"head_size is {cd.HeadSize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "missing"}; only dim / heads is supported.");
         }
-        var tensors = Need(dto.Tensors, "tensors").Select(t => new TensorTiles(Need(t.Name, "tensor name"), ParseKind(Need(t.Kind, "tensor kind")),
+        var tensors = Need(dto.Tensors, "tensors").Select(t => Need(t, "tensor")).Select(t => new TensorTiles(Need(t.Name, "tensor name"), ParseKind(Need(t.Kind, "tensor kind")),
             t.Rows, t.Cols, [.. Need(t.Tiles, "tiles").Select(id => ReceiptFile.Digest(Need(id, "tile id"), "tile id"))])).ToArray();
         var manifest = new ModelManifest(Need(dto.Arithmetic, "arithmetic"), ReceiptFile.Digest(Need(dto.ModelSha256, "model_sha256"), "model_sha256"),
             ReceiptFile.Digest(Need(dto.TokenizerSha256, "tokenizer_sha256"), "tokenizer_sha256"),
@@ -198,7 +196,7 @@ public static class ManifestFile
             throw new InvalidDataException("The stored manifest_sha256 differs from the manifest's contents.");
 
         SealDto sd = Need(dto.Seal, "seal");
-        var key = new ReceiptPublicKey(ReceiptFile.Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), ReceiptFile.Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
+        var key = ReceiptFile.PublicKeyOf(ReceiptFile.Base64(sd.MlDsa65PublicKey, "ml_dsa_65_public_key"), ReceiptFile.Base64(sd.Ed25519PublicKey, "ed25519_public_key"));
         if (!string.Equals(Need(sd.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The seal's key_id differs from its public keys.");
         return new SealedManifest(manifest, new ReceiptSeal(key, ReceiptFile.Base64(sd.MlDsa65Signature, "ml_dsa_65_signature"),
@@ -233,7 +231,7 @@ internal sealed record ManifestDto(
     [property: JsonPropertyName("settings"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SettingsDto? Settings, // format 2 only
     [property: JsonPropertyName("stop_tokens"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? StopTokens, // format 2 only
     [property: JsonPropertyName("tile_bytes")] int TileBytes,
-    [property: JsonPropertyName("tensors")] TensorDto[]? Tensors,
+    [property: JsonPropertyName("tensors")] TensorDto?[]? Tensors,
     [property: JsonPropertyName("manifest_sha256")] string? ManifestSha256,
     [property: JsonPropertyName("seal")] SealDto? Seal);
 

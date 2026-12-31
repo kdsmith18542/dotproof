@@ -119,6 +119,7 @@ public static class Generator
     /// Runs the prompt as one batch, then generates up to <paramref name="maxNewTokens"/> tokens one at a time.
     /// Stops early when the model produces one of <paramref name="stopTokens"/>, and at the model's context length.
     /// </summary>
+    /// <param name="maxNewTokens">At least 1, as in a receipt.</param>
     /// <param name="batchedPrefill">
     /// True runs the prompt as one batch; false runs it one token at a time. Both give the same bits, which Gate 2 checks.
     /// </param>
@@ -130,7 +131,7 @@ public static class Generator
         bool batchedPrefill = true, Action<int, ReadOnlySpan<int>>? onLogits = null, int prefillChunk = 0)
     {
         ArgumentNullException.ThrowIfNull(stopTokens);
-        ArgumentOutOfRangeException.ThrowIfNegative(maxNewTokens);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxNewTokens, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(prefillChunk);
         if (promptTokens.Length == 0) throw new ArgumentException("The prompt needs at least one token.", nameof(promptTokens));
         int seqLen = model.Config.SeqLen;

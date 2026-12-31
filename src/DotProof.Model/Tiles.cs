@@ -84,9 +84,27 @@ public static class TileLayout
     /// <summary>Index of layer <paramref name="layer"/>'s first tensor in <see cref="Tensors"/>.</summary>
     public static int FirstTensorOfLayer(int layer) => 1 + 9 * layer;
 
+    /// <summary>Why a manifest can't have this tile size, or null.</summary>
+    internal static string? TileBytesProblem(int tileBytes) =>
+        tileBytes is < MinTileBytes or > MaxTileBytes ? $"tile_bytes must be {MinTileBytes} to {MaxTileBytes}" : null;
+
+    /// <summary>
+    /// How many tiles <see cref="Spans"/> gives and the largest one's bytes, without listing them: a manifest that isn't
+    /// trusted yet can claim a model of any size.
+    /// </summary>
+    internal static (long Tiles, int Largest) Count(TensorKind kind, int rows, int cols, int tileBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(tileBytes, MinTileBytes);
+        static long Parts(int count, int perTile) => ((long)count + perTile - 1) / perTile;
+        if (kind != TensorKind.Matrix) return (Parts(rows, tileBytes / 4), 4 * Math.Min(rows, tileBytes / 4));
+        int rowsPerTile = Math.Max(1, tileBytes / cols), scalesPerTile = tileBytes / 8;
+        return (Parts(rows, rowsPerTile) + Parts(rows, scalesPerTile), Math.Max(cols * Math.Min(rows, rowsPerTile), 8 * Math.Min(rows, scalesPerTile)));
+    }
+
     /// <summary>The tiles of one tensor, in order.</summary>
     public static TileSpan[] Spans(TensorKind kind, int rows, int cols, int tileBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(tileBytes, MinTileBytes); // too small a tile would hold nothing, and the loops wouldn't end
         var spans = new List<TileSpan>();
         if (kind == TensorKind.Matrix)
         {
@@ -117,7 +135,7 @@ public static class TileLayout
 
     /// <summary>The largest tile in this layout: the size of the buffer a reader needs.</summary>
     public static int LargestTile(ModelConfig c, int tileBytes) =>
-        Tensors(c).Max(t => Spans(t.Kind, t.Rows, t.Cols, tileBytes).Max(s => s.Bytes));
+        Tensors(c).Max(t => Count(t.Kind, t.Rows, t.Cols, tileBytes).Largest);
 
     /// <summary>Bytes one tensor holds in memory (and in its tiles).</summary>
     public static long TensorBytes(TensorKind kind, int rows, int cols) =>
@@ -193,8 +211,7 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
     public string? CheckLayout()
     {
         if (Config.Problem() is string configProblem) return $"config: {configProblem}";
-        if (TileBytes < TileLayout.MinTileBytes || TileBytes > TileLayout.MaxTileBytes)
-            return $"tile_bytes must be {TileLayout.MinTileBytes} to {TileLayout.MaxTileBytes}";
+        if (TileLayout.TileBytesProblem(TileBytes) is string tileProblem) return tileProblem;
         if (Model.StopTokens.Problem(StopTokens) is string stopProblem) return stopProblem;
         if (StopTokens.Any(t => t >= Config.VocabSize)) return $"a stop token is outside the vocabulary of {Config.VocabSize}";
         if (ModelSha256.Length != 32 || TokenizerSha256.Length != 32 || QuantizedSha256.Length != 32) return "a file hash is not 32 bytes";
@@ -206,7 +223,7 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
             TensorTiles t = Tensors[i];
             if (t.Name != name) return $"tensor {i} is {t.Name}; it must be {name}";
             if (t.Kind != kind || t.Rows != rows || t.Cols != cols) return $"{name} is {t.Kind} [{t.Rows}, {t.Cols}]; this config needs {kind} [{rows}, {cols}]";
-            int count = TileLayout.Spans(kind, rows, cols, TileBytes).Length;
+            long count = TileLayout.Count(kind, rows, cols, TileBytes).Tiles;
             if (t.Tiles.Count != count) return $"{name} has {t.Tiles.Count} tiles; at {TileBytes} bytes a tile it needs {count}";
             if (t.Tiles.Any(id => id.Length != 32)) return $"{name} has a tile id that is not 32 bytes";
         }

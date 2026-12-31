@@ -76,13 +76,12 @@ public sealed class Llama2Checkpoint
         Span<int> h = stackalloc int[7];
         for (int i = 0; i < 7; i++) h[i] = BinaryPrimitives.ReadInt32LittleEndian(file[(4 * i)..]);
         if ((uint)h[0] == 0x616b3432) throw new InvalidDataException("This is a versioned llama2.c export; only the legacy (version 0) float32 format is supported.");
-        int dim = h[0], hidden = h[1], layers = h[2], heads = h[3], kvHeads = h[4], vocab = Math.Abs(h[5]), seqLen = h[6];
         bool shared = h[5] > 0;
-        if (dim <= 0 || hidden <= 0 || layers <= 0 || heads <= 0 || kvHeads <= 0 || vocab <= 0 || seqLen <= 0
-            || dim % heads != 0 || heads % kvHeads != 0 || (dim / heads) % 2 != 0
-            || dim > Kernels.Int8MatMul.MaxK || hidden > Kernels.Int8MatMul.MaxK || seqLen > 1 << 20)
-            throw new InvalidDataException("The header does not describe a supported model.");
-        var config = new ModelConfig(dim, hidden, layers, heads, kvHeads, vocab, seqLen, shared);
+        // The one int32 without an absolute value stays negative, which the config's own rules refuse.
+        int dim = h[0], hidden = h[1], layers = h[2], vocab = shared ? h[5] : unchecked(-h[5]), seqLen = h[6];
+        var config = new ModelConfig(dim, hidden, layers, h[3], h[4], vocab, seqLen, shared);
+        // This also bounds every size, so the sums below can't overflow.
+        if (config.Problem() is string problem) throw new InvalidDataException($"The header does not describe a supported model: {problem}.");
         int kvDim = config.KvDim, headSize = config.HeadSize;
 
         long[] sizes =

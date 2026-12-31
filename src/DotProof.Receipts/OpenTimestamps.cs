@@ -74,6 +74,9 @@ public sealed class OtsNode
     // The limits python-opentimestamps sets, so that every proof read here can be read there and the other way round.
     private const int MaxDepth = 256;
     private const int MaxMessage = 4096;
+
+    // Every value of a proof is kept, and a 3-byte step can make one of 4 KB. This is hundreds of times what a real proof takes.
+    private const long MaxTotal = 1 << 26;
     private const byte Fork = 0xff, AttestationTag = 0x00;
 
     private readonly List<(OtsAttestation? Attestation, OtsOp? Op, OtsNode? Next)> _branches = [];
@@ -88,13 +91,16 @@ public sealed class OtsNode
         Message = [.. message];
     }
 
+    // Steps from the start of the proof to here.
+    private int Depth { get; init; }
+
     /// <summary>Follows a step from here, adding it if it isn't there yet.</summary>
     public OtsNode Then(OtsOp op)
     {
         ArgumentNullException.ThrowIfNull(op);
         foreach (var b in _branches)
             if (b.Op is not null && b.Op.Same(op)) return b.Next!;
-        var next = new OtsNode(op.Apply(Message));
+        var next = new OtsNode(op.Apply(Message)) { Depth = Depth + 1 };
         _branches.Add((null, op, next));
         return next;
     }
@@ -106,15 +112,27 @@ public sealed class OtsNode
         if (!_branches.Any(b => b.Attestation is not null && b.Attestation.Same(attestation))) _branches.Add((attestation, null, null));
     }
 
-    /// <summary>Adds everything another proof says about the same value.</summary>
+    /// <summary>
+    /// Adds everything another proof says about the same value. Throws <see cref="InvalidDataException"/>, and adds nothing, if
+    /// that would make more steps in a row than a file may have, because the result could not be read again.
+    /// </summary>
     public void Merge(OtsNode other)
     {
         ArgumentNullException.ThrowIfNull(other);
         if (!Message.AsSpan().SequenceEqual(other.Message)) throw new ArgumentException("The two proofs are about different values.", nameof(other));
+        if (Depth + other.Height() >= MaxDepth) throw new InvalidDataException($"The timestamp would have more than {MaxDepth} steps in a row.");
+        Add(other);
+    }
+
+    // The most steps in a row that lead on from here.
+    private int Height() => _branches.Max(b => b.Next is null ? (int?)0 : 1 + b.Next.Height()) ?? 0;
+
+    private void Add(OtsNode other)
+    {
         foreach (var (attestation, op, next) in other._branches)
         {
             if (attestation is not null) Add(attestation);
-            else Then(op!).Merge(next!);
+            else Then(op!).Add(next!);
         }
     }
 
@@ -141,7 +159,9 @@ public sealed class OtsNode
     internal static OtsNode Read(OtsReader r, byte[] message, int depth)
     {
         if (depth >= MaxDepth) throw new InvalidDataException($"The timestamp has more than {MaxDepth} steps in a row.");
-        var node = new OtsNode(message);
+        if ((r.Expanded += message.Length) > MaxTotal) throw new InvalidDataException($"The timestamp's steps give more than {MaxTotal} bytes in all.");
+        var node = new OtsNode(message) { Depth = depth };
+        HashSet<(byte, string)>? seen = null; // the steps from here, once there is more than one
         while (true)
         {
             byte tag = r.Byte();
@@ -151,7 +171,7 @@ public sealed class OtsNode
             else
             {
                 OtsOp op = OtsOp.Read(r, tag);
-                if (node._branches.Any(b => b.Op is not null && b.Op.Same(op))) throw new InvalidDataException("The timestamp repeats a step.");
+                if ((more || seen is not null) && !(seen ??= []).Add(op.Key)) throw new InvalidDataException("The timestamp repeats a step.");
                 node._branches.Add((null, op, Read(r, op.Apply(message), depth + 1)));
             }
             if (!more) return node;
@@ -197,6 +217,9 @@ public sealed class OtsOp
 
     private static byte[] Argument(byte[] bytes) =>
         bytes.Length is > 0 and <= MaxArgument ? [.. bytes] : throw new ArgumentException($"A step adds 1 to {MaxArgument} bytes.", nameof(bytes));
+
+    /// <summary>Equal for equal steps.</summary>
+    internal (byte, string) Key => (_tag, Convert.ToHexString(_argument));
 
     internal bool Same(OtsOp other) => _tag == other._tag && _argument.AsSpan().SequenceEqual(other._argument);
 
@@ -300,6 +323,9 @@ public sealed class OtsAttestation
 internal sealed class OtsReader(byte[] data, int position)
 {
     private int _position = position;
+
+    /// <summary>Total length of the values computed from these bytes so far.</summary>
+    public long Expanded { get; set; }
 
     public byte Byte() => _position < data.Length ? data[_position++] : throw CutShort();
 
