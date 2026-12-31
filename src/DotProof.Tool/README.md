@@ -50,6 +50,8 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Hugging Face Ll
 
 `dotproof COMMAND --help` lists a command's options. The [command-line reference](https://github.com/kdsmith18542/dotproof/blob/main/docs/command-line.md) has more examples.
 
+`record`, `rotate`, `revoke`, `link` and `tiles` don't overwrite an existing receipt, manifest or other output file unless you add `--force`.
+
 The exit code is 0 for success, 1 if a check failed, a run doesn't fit its budget or a timestamp isn't finished, and 2 if the command couldn't run.
 
 ## Limits

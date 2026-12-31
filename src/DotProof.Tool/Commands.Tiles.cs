@@ -10,18 +10,19 @@ internal sealed partial class Commands
         string dir = Need("--out", "the directory to write the tiles to");
         CheckModelChoice(["--model-dir", "--model", "--synthetic"]);
         OnlyWith("--model", Given("--model"), "--tokenizer");
-        OnlyWith("--manifest", Given("--manifest"), "--key");
+        OnlyWith("--manifest", Given("--manifest"), "--key", "--force");
         OnlyWith("--key", Given("--key"), "--manifest", "--password-env");
+        // Only the manifest is protected: a tile's name is its hash, so a directory can be used again.
+        string? output = Given("--manifest") ? Output("--manifest", "the manifest file to write") : null;
         int tileBytes = (int)Number("--tile-bytes", TileLayout.DefaultTileBytes, TileLayout.MinTileBytes, TileLayout.MaxTileBytes);
         int bits = _options.ActivationBits(8);
         ReceiptSigningKey? key = Given("--key") ? SigningKey() : null;
         ReceiptModel source = OpenFileModel().Known[0].WithActivationBits(bits);
         ModelManifest m = ModelManifest.Build((QuantizedModel)source.Model, source.ModelSha256, source.TokenizerSha256, new DirectoryTileStore(dir), tileBytes);
         _out.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
-        if (key is not null)
+        if (key is not null && output is not null)
         {
-            string output = Need("--manifest");
-            File.WriteAllText(output, ManifestFile.Write(key.Seal(m)));
+            WriteOutput(output, ManifestFile.Write(key.Seal(m)));
             _out.WriteLine($"Wrote {output}, sealed by {key.PublicKey.KeyIdHex}");
         }
         return 0;

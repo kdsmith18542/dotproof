@@ -25,20 +25,20 @@ internal sealed partial class Commands
 
     private int Rotate()
     {
-        string output = Need("--out", "the rotation file to write");
+        string output = Output("--out", "the rotation file to write");
         ReceiptSigningKey oldKey = SigningKey("--old-key"), newKey = SigningKey("--new-key");
-        File.WriteAllText(output, ReceiptFile.WriteRotation(oldKey.SealRotation(newKey)));
+        WriteOutput(output, ReceiptFile.WriteRotation(oldKey.SealRotation(newKey)));
         _out.WriteLine($"Wrote {output}: {oldKey.PublicKey.KeyIdHex[..16]} -> {newKey.PublicKey.KeyIdHex[..16]} (sealed by both keys)");
         return 0;
     }
 
     private int Revoke()
     {
-        string output = Need("--out", "the revocation file to write");
+        string output = Output("--out", "the revocation file to write");
         Need("--revoke", "the key ids to revoke");
         byte[][] ids = [.. _options.List("--revoke").Order().Select(ParseKeyId)];
         ReceiptSigningKey key = SigningKey();
-        File.WriteAllText(output, ReceiptFile.WriteRevocation(key.Seal(new KeyRevocation(key.PublicKey, ids))));
+        WriteOutput(output, ReceiptFile.WriteRevocation(key.Seal(new KeyRevocation(key.PublicKey, ids))));
         _out.WriteLine($"Wrote {output}: {key.PublicKey.KeyIdHex[..16]} revokes {ids.Length} key(s) ({string.Join(", ", ids.Select(id => Convert.ToHexStringLower(id)[..12]))})");
         return 0;
     }
@@ -49,11 +49,11 @@ internal sealed partial class Commands
 
     private int Link()
     {
-        string output = Need("--out", "the link file to write");
+        string output = Output("--out", "the link file to write");
         SealedReceipt previous = ReadFile(Need("--previous", "the earlier receipt"), ReceiptFile.Read), next = ReadFile(Need("--next", "the later receipt"), ReceiptFile.Read);
         ReceiptSigningKey key = SigningKey();
         SealedReceiptLink link = key.Seal(new ReceiptLink(previous.Chain.HeadHash(), next.Chain.HeadHash()));
-        File.WriteAllText(output, ReceiptFile.WriteReceiptLink(link));
+        WriteOutput(output, ReceiptFile.WriteReceiptLink(link));
         _out.WriteLine($"Wrote {output}: {Convert.ToHexStringLower(previous.Chain.HeadHash())[..16]} -> {Convert.ToHexStringLower(next.Chain.HeadHash())[..16]} sealed by {key.PublicKey.KeyIdHex[..16]}");
         return 0;
     }

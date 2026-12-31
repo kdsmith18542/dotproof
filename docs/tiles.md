@@ -13,9 +13,9 @@ dotproof plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memo
 # Record and verify within the budget
 dotproof record --key keys/signing-key.json \
   --manifest story.manifest.json --tiles tiles --tokenizer models/tok512.bin \
-  --prompt "Once upon a time" --steps 48 --memory 200k --out story.receipt.json
+  --prompt "Once upon a time" --steps 48 --memory 200k --out tiled.receipt.json
 dotproof verify --trust keys/public-key.json \
-  --manifest story.manifest.json --tiles tiles --memory 200k story.receipt.json
+  --manifest story.manifest.json --tiles tiles --memory 200k tiled.receipt.json
 ```
 
 With 4 KiB tiles, this stories260K run needs at least about 166,000 bytes, streaming every layer.
@@ -58,7 +58,7 @@ When two or more layers are streamed, each is read from the store again on every
 
 ```sh
 dotproof verify --trust keys/public-key.json \
-  --manifest story.manifest.json --tiles tiles --memory 200k --tile-cache 1m story.receipt.json
+  --manifest story.manifest.json --tiles tiles --memory 200k --tile-cache 1m tiled.receipt.json
 ```
 
 Cached tiles are checked against their ids on every use. A tile larger than the cache isn't cached. The planner's predicted reads count every tile the model asks for, including those the cache serves, and `dotproof` prints how many came from the store.

@@ -68,6 +68,16 @@ if [ -n "$models" ]; then
   expect 1 "model files" verify --trust keys/public-key.json --model-dir "$models" synthetic.receipt.json
 fi
 
+# An existing file is overwritten only with --force.
+rotate=(rotate --old-key keys/signing-key.json --new-key other/signing-key.json --out rotation.json)
+expect 0 "sealed by both keys" "${rotate[@]}"
+cp rotation.json rotation.before
+expect 2 "rotation.json already exists; add --force to overwrite it." "${rotate[@]}"
+cmp rotation.json rotation.before
+echo old > rotation.json
+expect 0 "sealed by both keys" "${rotate[@]}" --force
+if grep -qx old rotation.json; then echo "FAIL: --force didn't overwrite the file."; exit 1; fi
+
 # Options that don't fit together.
 expect 2 "No model is given" verify --trust keys/public-key.json synthetic.receipt.json
 expect 2 "--memory needs --manifest" verify --trust keys/public-key.json --synthetic --memory 1g synthetic.receipt.json

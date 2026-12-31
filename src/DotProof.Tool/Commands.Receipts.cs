@@ -9,7 +9,7 @@ internal sealed partial class Commands
 {
     private int Record()
     {
-        string output = Need("--out", "the receipt file to write");
+        string output = Output("--out", "the receipt file to write");
         Need("--key", "the signing key");
         CheckModelChoice(ModelChoices);
         bool tiled = Given("--manifest");
@@ -66,7 +66,7 @@ internal sealed partial class Commands
             chain = Recorder.Record(model, Prompt(source.Encode), steps, temperature, seed, Stops(source.StopTokens), path, threads);
             decode = source.Decode;
         }
-        File.WriteAllText(output, ReceiptFile.Write(key.Seal(chain)));
+        WriteOutput(output, ReceiptFile.Write(key.Seal(chain)));
         ReceiptHeader h = chain.Header;
         _out.WriteLine($"{h.Arithmetic}, {h.Settings.ActivationBits}-bit activations");
         _out.WriteLine($"{chain.Steps.Count} steps, stopped at {ReceiptFile.ReasonName(chain.End.Reason)}, head {Convert.ToHexStringLower(chain.HeadHash())}");
