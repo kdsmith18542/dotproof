@@ -27,7 +27,7 @@ A run or model fits exactly one version, and a file that claims another is rejec
 
 - Stop tokens are listed in ascending order without repeats. The list can be empty.
 - `dotproof-receipt/1` gives `bos` as the stop reason, and `dotproof-receipt/2` gives `stop_token`.
-- The head size must be dim / heads, and `qk_norm` must be false. Other values are reserved.
+- A head size other than dim / heads, and a true `qk_norm`, need `dotproof-int/2` or `/3`. DotProof 0.1.0-preview.1 refuses both, because it can't run them.
 - Activation bits aren't listed, because the arithmetic's name determines them.
 
 ## Other files
@@ -65,8 +65,8 @@ The model hash is SHA-256 over these parts in order, all little-endian:
 
 1. For `dotproof-int/2` and `/3` only: the arithmetic's name in ASCII.
 2. Eight int32: dim, hidden dim, layers, heads, key/value heads, vocabulary size, context length, and 1 if the classifier shares the embedding, otherwise 0.
-3. For `dotproof-int/2` and `/3` only: the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0) as int32, then ε in Q32.32 as int64.
-4. The tensors: `embedding`; then for each layer `attention_norm`, `wq`, `wk`, `wv`, `wo`, `ffn_norm`, `w1`, `w2`, `w3`; then `final_norm` and `classifier`. A matrix is its int8 values followed by its int64 row scales. A norm is its int32 gains.
+3. For `dotproof-int/2` and `/3` only: the head size, rotary base, pair layout (0 interleaved, 1 half) and QK norm (0 or 1) as int32, then ε in Q32.32 as int64.
+4. The tensors: `embedding`; then for each layer `attention_norm`, `wq`, `wk`, `wv`, `wo`, with query and key norms `q_norm` and `k_norm`, `ffn_norm`, `w1`, `w2`, `w3`; then `final_norm` and `classifier`. A matrix is its int8 values followed by its int64 row scales. A norm is its int32 gains.
 
 The tiles hold the same tensor bytes in the same order, so the hash can be recomputed from the tiles alone. Stop tokens aren't part of the model hash.
 

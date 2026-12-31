@@ -8,7 +8,7 @@ using DotProof.Model.Conformance;
 namespace DotProof.Kernels.Tests;
 
 /// <summary>
-/// The tokenizers of SmolLM2 ("byte-level"), Llama 3 and Llama 2 ("block"): the same ids as Hugging Face's own library, and a
+/// The tokenizers of SmolLM2 ("byte-level"), Llama 3, Qwen and Llama 2 ("block"): the same ids as Hugging Face's own library, and a
 /// tokenizer.json that is broken, or asks for something these don't do, is refused. tokenizer-cases.py makes the expected ids.
 /// </summary>
 public class HuggingFaceTokenizerTests
@@ -48,6 +48,7 @@ public class HuggingFaceTokenizerTests
     [Theory]
     [InlineData("byte-level")]
     [InlineData("llama3")]
+    [InlineData("qwen")]
     [InlineData("block")]
     public void Ids_and_text_are_the_ones_hugging_face_gives(string kind)
     {
@@ -62,8 +63,10 @@ public class HuggingFaceTokenizerTests
             Assert.True(expected.SequenceEqual(ids), $"{JsonSerializer.Serialize(text)}: expected {string.Join(' ', expected)}, got {string.Join(' ', ids)}");
             Assert.Equal(c.GetProperty("decoded").GetString(), tok.Decode(ids));
             int[] alone = tok.Encode(text, addSpecial: false);
-            Assert.Equal(kind == "byte-level" ? ids : ids[1..], alone);
-            if (kind != "block") Assert.Equal(text, tok.Decode(alone, skipSpecial: false)); // block writes U+2581 as a space
+            Assert.Equal(kind is "byte-level" or "qwen" ? ids : ids[1..], alone);
+            string back = tok.Decode(alone, skipSpecial: false);
+            if (kind == "qwen") Assert.Equal(Nfc.Normalize(text), Nfc.Normalize(back)); // an added token comes back as the file writes it
+            else if (kind != "block") Assert.Equal(text, back); // block writes U+2581 as a space
         }
     }
 
@@ -79,6 +82,28 @@ public class HuggingFaceTokenizerTests
             kinds.Add((byte)HuggingFaceTokenizer.KindAt(char.ConvertFromUtf32(c), 0, out _));
         }
         Assert.Equal("562ca6e0ec89cf525200be0fdd955e912286cdeca59f40bf04057b1e0cad8572", Convert.ToHexStringLower(SHA256.HashData(kinds.ToArray())));
+    }
+
+    // SHA-256 of what NFC makes of each code point, alone and between an "e" and two accents of other classes, as nfc-data.py --hash
+    // gets it from tokenizers 0.22.1.
+    [Fact]
+    public void Every_character_is_composed_as_hugging_face_composes_it()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int c = 0; c <= 0x10FFFF; c++)
+        {
+            if (c is >= 0xD800 and <= 0xDFFF) continue;
+            string s = char.ConvertFromUtf32(c);
+            hash.AppendData(Encoding.UTF8.GetBytes(Nfc.Normalize(s) + Nfc.Normalize("e" + s + "\u0334\u0301")));
+        }
+        Assert.Equal("2e6aaa331cc0c17c5478643efee86445935f0db8a1dd0ba4410c22868f629de4", Convert.ToHexStringLower(hash.GetHashAndReset()));
+    }
+
+    [Fact]
+    public void A_long_run_of_accents_is_composed_quickly()
+    {
+        string accents = string.Concat(Enumerable.Repeat("\u0301\u0323", 200_000));
+        Assert.Equal("\u1eb9" + new string('\u0323', 199_999) + new string('\u0301', 200_000), Nfc.Normalize("e" + accents));
     }
 
     [Fact]
@@ -148,7 +173,8 @@ public class HuggingFaceTokenizerTests
     [InlineData("version", "\"2.0\"")]
     [InlineData("truncation", "{\"max_length\":8}")]
     [InlineData("padding", "{}")]
-    [InlineData("normalizer", "{\"type\":\"NFC\"}")]
+    [InlineData("normalizer", "{\"type\":\"NFKC\"}")]
+    [InlineData("normalizer", "{\"type\":\"NFC\",\"surprise\":1}")]
     [InlineData("post_processor", "{\"type\":\"TemplateProcessing\"}")]
     [InlineData("post_processor", "{\"type\":\"Sequence\",\"processors\":[],\"surprise\":1}")]
     [InlineData("pre_tokenizer", "null")]
@@ -194,7 +220,8 @@ public class HuggingFaceTokenizerTests
     public void A_setting_that_would_change_the_ids_is_refused(string path, string value) => Refused(Set(path, value));
 
     [Theory]
-    [InlineData("normalizer", "{\"type\":\"NFC\"}")]
+    [InlineData("normalizer", "{\"type\":\"NFKC\"}")]
+    [InlineData("normalizer", "{\"type\":\"NFC\",\"surprise\":1}")]
     [InlineData("pre_tokenizer", "null")]
     [InlineData("pre_tokenizer/pretokenizers/0/pattern/Regex", "\"\\\\s+\"")]
     [InlineData("pre_tokenizer/pretokenizers/0/pattern", "{\"String\":\" \"}")]
@@ -277,6 +304,7 @@ public class HuggingFaceTokenizerTests
 
     [Theory]
     [InlineData("llama3")]
+    [InlineData("qwen")]
     [InlineData("block")]
     public void The_other_kinds_are_quick_on_long_text_and_never_fail_on_a_broken_file(string kind)
     {

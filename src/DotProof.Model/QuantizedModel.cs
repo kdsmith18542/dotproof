@@ -60,7 +60,14 @@ public sealed class QuantMatrix
 
 /// <summary>One transformer block's weights.</summary>
 public sealed record QuantLayer(int[] AttNorm, QuantMatrix Wq, QuantMatrix Wk, QuantMatrix Wv, QuantMatrix Wo,
-    int[] FfnNorm, QuantMatrix W1, QuantMatrix W2, QuantMatrix W3);
+    int[] FfnNorm, QuantMatrix W1, QuantMatrix W2, QuantMatrix W3)
+{
+    /// <summary>Gains of the norm each head's queries go through, one head long, or null in a model without <see cref="ModelSettings.QkNorm"/>.</summary>
+    public int[]? QNorm { get; init; }
+
+    /// <summary>The same for the keys.</summary>
+    public int[]? KNorm { get; init; }
+}
 
 /// <summary>
 /// A Llama 2 style model with int8 weight matrices and Q16.16 norm gains, built from a float32 checkpoint
@@ -104,6 +111,7 @@ public sealed class QuantizedModel : IModelWeights
     {
         ModelConfig c = ck.Config with { Settings = settings ?? ck.Config.Settings };
         if (c.Settings.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(settings));
+        if (c.Settings.QkNorm) throw new ArgumentException("A llama2.c checkpoint has no query and key norms.", nameof(settings));
         int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
         var layers = new QuantLayer[c.Layers];
         for (int l = 0; l < c.Layers; l++)
@@ -145,7 +153,7 @@ public sealed class QuantizedModel : IModelWeights
         int[] Norm()
         {
             SafetensorsTensor t = Next();
-            var bits = new uint[config.Dim];
+            var bits = new uint[t.Shape[0]];
             file.ReadFloatBits(t, 0, bits);
             return Named(t, () => Gains(bits));
         }
@@ -153,7 +161,11 @@ public sealed class QuantizedModel : IModelWeights
         QuantMatrix embedding = Matrix();
         var layers = new QuantLayer[config.Layers];
         for (int l = 0; l < layers.Length; l++)
-            layers[l] = new QuantLayer(Norm(), Matrix(), Matrix(), Matrix(), Matrix(), Norm(), Matrix(), Matrix(), Matrix());
+        {
+            (int[] attNorm, QuantMatrix wq, QuantMatrix wk, QuantMatrix wv, QuantMatrix wo) = (Norm(), Matrix(), Matrix(), Matrix(), Matrix());
+            (int[]? qNorm, int[]? kNorm) = config.Settings.QkNorm ? (Norm(), Norm()) : (null, null);
+            layers[l] = new QuantLayer(attNorm, wq, wk, wv, wo, Norm(), Matrix(), Matrix(), Matrix()) { QNorm = qNorm, KNorm = kNorm };
+        }
         int[] finalNorm = Norm();
         return new QuantizedModel(config, embedding, layers, finalNorm, config.SharedClassifier ? embedding : Matrix());
     }
@@ -181,7 +193,7 @@ public sealed class QuantizedModel : IModelWeights
     /// <summary>
     /// SHA-256 of every integer the model runs on, in a fixed order: the config
     /// (with the settings, unless they are llama2.c's; see <see cref="ModelSettings.Arithmetic"/>), then for the embedding,
-    /// each layer (attention gains, wq, wk, wv, wo, FFN gains, w1, w2, w3), the final gains and the classifier,
+    /// each layer (attention gains, wq, wk, wv, wo, the query and key gains if it has them, FFN gains, w1, w2, w3), the final gains and the classifier,
     /// each matrix as its int8 values followed by its int64 scales, all little-endian. Identical on every machine.
     /// </summary>
     public string Sha256()
@@ -193,6 +205,8 @@ public sealed class QuantizedModel : IModelWeights
         {
             AppendInts(h, l.AttNorm);
             Append(h, l.Wq); Append(h, l.Wk); Append(h, l.Wv); Append(h, l.Wo);
+            if (l.QNorm is not null) AppendInts(h, l.QNorm);
+            if (l.KNorm is not null) AppendInts(h, l.KNorm);
             AppendInts(h, l.FfnNorm);
             Append(h, l.W1); Append(h, l.W2); Append(h, l.W3);
         }

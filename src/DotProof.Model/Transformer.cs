@@ -7,7 +7,8 @@ namespace DotProof.Model;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Activations are Q16.16 throughout. Each block does: RMSNorm, the q, k and v projections, RoPE on q and k
+/// Activations are Q16.16 throughout. Each block does: RMSNorm, the q, k and v projections, an RMSNorm of each head's q and k
+/// if the model has them (<see cref="ModelSettings.QkNorm"/>), RoPE on q and k
 /// (ε, the rotary base and the pair layout come from <see cref="ModelConfig.Settings"/>), causal attention with grouped key/value heads, the output
 /// projection and a residual add; then RMSNorm, SiLU(w1·x) × (w3·x), w2 and a second residual add. A final
 /// RMSNorm and the classifier give the logits, in Q16.16.
@@ -66,7 +67,7 @@ public sealed class Transformer
         if (!Int8MatMul.IsSupported(path)) throw new PlatformNotSupportedException($"{path} is not supported on this machine.");
         ArgumentOutOfRangeException.ThrowIfLessThan(maxThreads, 1);
         (Weights, Path, MaxThreads, _c) = (weights, path, maxThreads, weights.Config);
-        if (_c.Settings.Problem() is string problem) throw new ArgumentException($"Unsupported settings: {problem}.", nameof(weights));
+        if (_c.Problem() is string problem) throw new ArgumentException($"Unsupported config: {problem}.", nameof(weights));
         ArgumentOutOfRangeException.ThrowIfNegative(maxPositions);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxPositions, _c.SeqLen);
         MaxPositions = maxPositions == 0 ? _c.SeqLen : maxPositions;
@@ -85,7 +86,7 @@ public sealed class Transformer
     /// </summary>
     public void Forward(ReadOnlySpan<int> tokens, int position, Span<int> logits)
     {
-        int m = tokens.Length, dim = _c.Dim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize;
+        int m = tokens.Length, dim = _c.Dim, qDim = _c.QueryDim, kvDim = _c.KvDim, hid = _c.HiddenDim, hs = _c.HeadSize;
         if (m == 0) throw new ArgumentException("No tokens.", nameof(tokens));
         if (position < 0 || position + m > MaxPositions)
             throw new ArgumentOutOfRangeException(nameof(position), MaxPositions == _c.SeqLen ? "Past the model's context length." : $"Past the {MaxPositions} positions this transformer holds.");
@@ -107,23 +108,28 @@ public sealed class Transformer
         }
 
         Span<int> xn = _xn.AsSpan(0, m * dim);
-        Span<int> q = _q.AsSpan(0, m * dim), k = _k.AsSpan(0, m * kvDim), v = _v.AsSpan(0, m * kvDim);
-        Span<int> att = _att.AsSpan(0, m * dim), o = _o.AsSpan(0, m * dim);
+        Span<int> q = _q.AsSpan(0, m * qDim), k = _k.AsSpan(0, m * kvDim), v = _v.AsSpan(0, m * kvDim);
+        Span<int> att = _att.AsSpan(0, m * qDim), o = _o.AsSpan(0, m * dim);
         Span<int> h1 = _h1.AsSpan(0, m * hid), h3 = _h3.AsSpan(0, m * hid);
 
         for (int l = 0; l < _c.Layers; l++)
         {
             QuantLayer w = Weights.Layer(l);
-            Norm(x, w.AttNorm, xn, m);
+            Norm(x, w.AttNorm, xn);
             Apply(w.Wq, xn, q, m);
             Apply(w.Wk, xn, k, m);
             Apply(w.Wv, xn, v, m);
+            if (_c.Settings.QkNorm)
+            {
+                Norm(q, w.QNorm!, q);
+                Norm(k, w.KNorm!, k);
+            }
 
             long layerBase = (long)l * MaxPositions * kvDim;
             for (int r = 0; r < m; r++)
             {
                 int pos = position + r;
-                Rope.Apply(q.Slice(r * dim, dim), pos, _rope);
+                Rope.Apply(q.Slice(r * qDim, qDim), pos, _rope);
                 Rope.Apply(k.Slice(r * kvDim, kvDim), pos, _rope);
                 for (int h = 0; h < _c.KvHeads; h++)
                 {
@@ -137,7 +143,7 @@ public sealed class Transformer
             Apply(w.Wo, att, o, m);
             AddInPlace(x, o);
 
-            Norm(x, w.FfnNorm, xn, m);
+            Norm(x, w.FfnNorm, xn);
             Apply(w.W1, xn, h1, m);
             Apply(w.W3, xn, h3, m);
             for (int i = 0; i < h1.Length; i++)
@@ -183,10 +189,11 @@ public sealed class Transformer
         else Linear.Apply(Path, w, x, y, rows, MaxThreads, _scratch);
     }
 
-    private void Norm(ReadOnlySpan<int> x, int[] gains, Span<int> y, int rows)
+    // Normalizes each run of gains.Length values on its own: a whole row, or one head of it. x and y may be the same.
+    private void Norm(ReadOnlySpan<int> x, int[] gains, Span<int> y)
     {
-        int d = _c.Dim;
-        for (int r = 0; r < rows; r++) RmsNorm.Apply(x.Slice(r * d, d), gains, _c.Settings.NormEpsilonQ32, y.Slice(r * d, d));
+        int d = gains.Length;
+        for (int i = 0; i < x.Length; i += d) RmsNorm.Apply(x.Slice(i, d), gains, _c.Settings.NormEpsilonQ32, y.Slice(i, d));
     }
 
     private static void AddInPlace(Span<int> x, ReadOnlySpan<int> y)
@@ -197,8 +204,8 @@ public sealed class Transformer
     private void Ensure(int m)
     {
         if (_x.Length >= m * _c.Dim) return;
-        int dim = _c.Dim;
-        _x = new int[m * dim]; _xn = new int[m * dim]; _q = new int[m * dim]; _att = new int[m * dim]; _o = new int[m * dim];
+        int dim = _c.Dim, qDim = _c.QueryDim;
+        _x = new int[m * dim]; _xn = new int[m * dim]; _q = new int[m * qDim]; _att = new int[m * qDim]; _o = new int[m * dim];
         _k = new int[m * _c.KvDim]; _v = new int[m * _c.KvDim];
         _h1 = new int[m * _c.HiddenDim]; _h3 = new int[m * _c.HiddenDim];
         int slots = AttentionThreads(_c, MaxThreads);
@@ -242,15 +249,15 @@ public sealed class Transformer
     // One head for rows [r0, r1), with the scores and probabilities of the given slot.
     private void AttendHead(long layerBase, int position, int h, int r0, int r1, int slot)
     {
-        int dim = _c.Dim, hs = _c.HeadSize;
+        int qDim = _c.QueryDim, hs = _c.HeadSize;
         int first = (int)(layerBase + (long)(h / (_c.Heads / _c.KvHeads)) * MaxPositions * hs); // this head's keys and values, from position 0
         for (int r = r0; r < r1; r++)
         {
             int length = position + r + 1;
             Span<int> scores = _scores.AsSpan(slot * MaxPositions, length), probs = _probs.AsSpan(slot * MaxPositions, length);
-            Attention.Scores(Path, _q.AsSpan(r * dim + h * hs, hs), _keyCache.AsSpan(first, length * hs), _invSqrtHeadQ32, scores);
+            Attention.Scores(Path, _q.AsSpan(r * qDim + h * hs, hs), _keyCache.AsSpan(first, length * hs), _invSqrtHeadQ32, scores);
             Softmax.Apply(scores, probs);
-            Attention.WeightedSum(Path, probs, _valueCache.AsSpan(first, length * hs), _att.AsSpan(r * dim + h * hs, hs));
+            Attention.WeightedSum(Path, probs, _valueCache.AsSpan(first, length * hs), _att.AsSpan(r * qDim + h * hs, hs));
         }
     }
 }

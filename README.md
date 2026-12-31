@@ -6,7 +6,7 @@
 
 Run a small language model and get a signed receipt that anyone can check by running it again.
 
-DotProof runs Llama-type models with integer arithmetic only, so x64, Arm64 and WebAssembly all produce exactly the same bits. A receipt records every step of a run in a signed hash chain. Anyone with the same model files can recompute the run on a different machine, and any difference means the receipt is wrong.
+DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so x64, Arm64 and WebAssembly all produce exactly the same bits. A receipt records every step of a run in a signed hash chain. Anyone with the same model files can recompute the run on a different machine, and any difference means the receipt is wrong.
 
 - **Bit-exact inference.** Integer kernels with vector paths for x64, Arm64 and WebAssembly, all giving identical results.
 - **Signed receipts.** Each receipt carries both an ML-DSA-65 (post-quantum) and an Ed25519 signature, and both must be valid.
@@ -73,6 +73,7 @@ To use DotProof from C#, see the [library example](src/DotProof/README.md#record
 | --- | --- | --- |
 | [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) | `stories260K.bin` and `tok512.bin` | 260K parameters; used in the examples |
 | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | `model.safetensors`, `config.json` and `tokenizer.json` | 135M parameters, general purpose |
+| [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | `model.safetensors`, `config.json` and `tokenizer.json` | 0.6B parameters, chat |
 | Other llama2.c models | a legacy (version 0) float32 checkpoint and its tokenizer | |
 | Other Hugging Face Llama models | `.safetensors` weights in one or several files, `config.json` and `tokenizer.json` | the tokenizer must be [a supported kind](docs/models.md#hugging-face-tokenizers), such as Llama 2's or Llama 3's |
 
@@ -91,8 +92,8 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 
 ## Limitations
 
-- Models must be Llama-type.
-- Three kinds of Hugging Face tokenizer are supported: SmolLM2's, Llama 2's and Llama 3's. Scaled rotary embeddings, which Llama 3.1 and later use, aren't.
+- Models must be Llama-type or dense Qwen3. Of the Qwen3 models, only 0.6B has been tested.
+- Four kinds of Hugging Face tokenizer are supported: SmolLM2's, Llama 2's, Llama 3's and Qwen3's. Scaled rotary embeddings, which Llama 3.1 and later use, aren't.
 - Hugging Face models can't be split into tiles through the command line.
 - Tiles are read from a local directory or from memory. There is no network store.
 - Revocation lists are files you pass to the verifier. DotProof doesn't fetch or expire them.
@@ -109,7 +110,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 | [Tiles and memory budgets](docs/tiles.md) | tiles, manifests, the planner and the tile cache |
 | [Arithmetic](docs/arithmetic.md) | number formats, kernels, rounding and exactness bounds |
 | [File and hash formats](docs/formats.md) | format names, versions, hashes and seals |
-| [Accuracy and speed](docs/performance.md) | measurements with SmolLM2-135M |
+| [Accuracy and speed](docs/performance.md) | measurements with SmolLM2-135M and Qwen3-0.6B |
 | [Development](docs/development.md) | building, testing, WebAssembly and packaging |
 
 ## Security

@@ -21,6 +21,7 @@ Unless stated otherwise, results are rounded half up (add half a step, then shif
 | Weights | int8 per output row: q = round(127 · w / max\|w\|), half away from zero, with the scale max\|w\| / 127. Both are computed exactly from the float bits. |
 | Matrix multiply | each input row is [rounded](#activation-rounding), multiplied by `Int8MatMul`, and rescaled to Q16.16 |
 | Attention | exact q·k, scaled by 1/sqrt(head size); softmax; exact sum of p·v |
+| Query and key norms | in Qwen3 only: RMSNorm of each head's queries and keys, before RoPE |
 | Other operations | RMSNorm, RoPE, SiLU · gate, and residual additions that clamp at the int32 limits |
 | Sampling | greedy, taking the lowest token id on a tie; or temperature sampling with softmax and llama2.c's xorshift generator |
 

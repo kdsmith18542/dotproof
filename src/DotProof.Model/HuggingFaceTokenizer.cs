@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace DotProof.Model;
 
 /// <summary>
-/// A byte-pair tokenizer read from a Hugging Face tokenizer.json, of one of the three kinds that Llama models use. It
+/// A byte-pair tokenizer read from a Hugging Face tokenizer.json, of one of the kinds that Llama and Qwen models use. It
 /// gives the token ids Hugging Face's own tokenizers library gives.
 /// </summary>
 /// <remarks>
@@ -20,6 +20,8 @@ namespace DotProof.Model;
 /// words, runs of symbols and runs of whitespace (a word or run of symbols takes one space before it along).</item>
 /// <item>Llama 3: its own pattern, which is similar but keeps up to three number characters together, lets a word take any one
 /// symbol or space before it along, and ends a piece after line breaks. A piece that is a token as a whole isn't merged.</item>
+/// <item>Qwen2 and Qwen3: Llama 3's pattern, except that every number character stands alone. The text is put into Unicode's
+/// composed form (NFC) first.</item>
 /// <item>Llama 2 and TinyLlama, converted from SentencePiece: no splitting. Spaces become U+2581, usually with one
 /// more in front, and a character without a token becomes one token per UTF-8 byte.</item>
 /// </list>
@@ -36,9 +38,11 @@ public sealed class HuggingFaceTokenizer
 {
     internal enum Kind { Letter, Number, Space, Other }
 
-    private enum Splitting { DigitsAndGpt2, Llama3, None }
+    private enum Splitting { DigitsAndGpt2, Llama3, Qwen, None }
 
     private const string Llama3Pattern = @"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+    private static readonly string QwenPattern = Llama3Pattern.Replace("{1,3}", "");
 
     // SentencePiece's visible space.
     private const char Block = '\u2581';
@@ -50,13 +54,14 @@ public sealed class HuggingFaceTokenizer
 
     private readonly Splitting _splitting;
     private readonly bool _blockInFront; // only without splitting
+    private readonly bool _nfc; // only with splitting
     private readonly Dictionary<int, byte[]> _pieces = []; // by id
     private readonly int[] _byteIds = new int[256]; // -1 for a byte without a token
     private readonly Dictionary<int, int> _characterIds = []; // by code point, only without splitting
     private readonly HashSet<int> _byteTokens = []; // the ids of <0x00> to <0xFF>, only without splitting
     private readonly Dictionary<string, int>? _whole; // the vocabulary, if a piece that is in it isn't merged
     private readonly Dictionary<(int Left, int Right), (int Rank, int Id)> _merges = [];
-    private readonly AddedTokens _added = new(), _addedNormalized = new(); // found in the text as given, and after spaces are replaced
+    private readonly AddedTokens _added = new(), _addedNormalized = new(); // found in the text as given, and after the normalizer
     private readonly HashSet<int> _special = [];
     private readonly int[] _before = [], _after = []; // what the file adds around a text
 
@@ -76,7 +81,11 @@ public sealed class HuggingFaceTokenizer
         else
         {
             _splitting = ReadSplitting(pre);
-            Absent(top, "tokenizer", "normalizer");
+            if (top.TryGetValue("normalizer", out JsonElement normalizer) && normalizer.ValueKind != JsonValueKind.Null)
+            {
+                Require(Fields(normalizer, "normalizer", "type"), "normalizer", "type", v => StrictJson.Text(v) == "NFC", "\"NFC\"");
+                _nfc = true;
+            }
             // The decoder has the same fields as the pre-tokenizer, but none of them changes what it does.
             CheckByteLevel(decoder, "decoder");
         }
@@ -85,7 +94,9 @@ public sealed class HuggingFaceTokenizer
         Dictionary<string, JsonElement> model = Fields(Need(top, "tokenizer", "model"), "model", "type", "dropout", "unk_token",
             "continuing_subword_prefix", "end_of_word_suffix", "fuse_unk", "byte_fallback", "ignore_merges", "vocab", "merges");
         Require(model, "model", "type", v => StrictJson.Text(v) == "BPE", "\"BPE\"");
-        foreach (string name in new[] { "dropout", "continuing_subword_prefix", "end_of_word_suffix" }) Absent(model, "model", name);
+        Absent(model, "model", "dropout");
+        foreach (string name in new[] { "continuing_subword_prefix", "end_of_word_suffix" })
+            if (!model.TryGetValue(name, out JsonElement affix) || StrictJson.Text(affix) != "") Absent(model, "model", name); // Qwen writes none as ""
         // With byte tokens to fall back on, the unknown token is never used: a missing one makes Encode refuse the text.
         if (bytes) Absent(model, "model", "unk_token");
         if (!bytes || model.ContainsKey("byte_fallback")) Require(model, "model", "byte_fallback", v => v.ValueKind == (bytes ? JsonValueKind.False : JsonValueKind.True), bytes ? "false" : "true");
@@ -157,8 +168,7 @@ public sealed class HuggingFaceTokenizer
         if (addSpecial) ids.AddRange(_before);
         _added.Split(text, ids, part =>
         {
-            if (_splitting == Splitting.None) part = (_blockInFront ? Block.ToString() : "") + part.Replace(' ', Block);
-            _addedNormalized.Split(part, ids, p => EncodeText(p, ids));
+            _addedNormalized.Split(Normalize(part), ids, p => EncodeText(p, ids));
         });
         if (addSpecial) ids.AddRange(_after);
         return [.. ids];
@@ -200,6 +210,9 @@ public sealed class HuggingFaceTokenizer
         return _splitting == Splitting.None && atStart && text.StartsWith(' ') ? text[1..] : text;
     }
 
+    private string Normalize(string text) =>
+        _splitting == Splitting.None ? (_blockInFront ? Block.ToString() : "") + text.Replace(' ', Block) : _nfc ? Nfc.Normalize(text) : text;
+
     // Text between added tokens.
     private void EncodeText(string text, List<int> ids)
     {
@@ -210,7 +223,7 @@ public sealed class HuggingFaceTokenizer
         }
         for (int start = 0; start < text.Length;)
         {
-            int length = _splitting == Splitting.Llama3 ? Llama3PieceLength(text, start) : PieceLength(text, start);
+            int length = _splitting == Splitting.DigitsAndGpt2 ? PieceLength(text, start) : Llama3PieceLength(text, start, _splitting == Splitting.Qwen ? 1 : 3);
             EncodePiece(text, start, length, ids);
             start += length;
         }
@@ -232,8 +245,8 @@ public sealed class HuggingFaceTokenizer
         return end - start;
     }
 
-    // The first match of Llama3Pattern, which matches at every character.
-    private static int Llama3PieceLength(string text, int start)
+    // The first match of Llama3Pattern (or QwenPattern, with one digit), which matches at every character.
+    private static int Llama3PieceLength(string text, int start, int digits)
     {
         if (text[start] == '\'' && start + 1 < text.Length)
         {
@@ -246,7 +259,7 @@ public sealed class HuggingFaceTokenizer
         if (kind == Kind.Number)
         {
             int i = start + n;
-            for (int count = 1; count < 3 && i < text.Length && KindAt(text, i, out n) == Kind.Number; count++) i += n;
+            for (int count = 1; count < digits && i < text.Length && KindAt(text, i, out n) == Kind.Number; count++) i += n;
             return i - start;
         }
         if (kind == Kind.Letter) return RunEnd(text, start, Kind.Letter) - start;
@@ -360,12 +373,14 @@ public sealed class HuggingFaceTokenizer
         if (steps.Length != 2) throw new InvalidDataException("pre_tokenizer must be Digits or Split, and then ByteLevel.");
 
         Dictionary<string, JsonElement> first = Fields(steps[0], "the first pre-tokenizer", "type", "individual_digits", "pattern", "behavior", "invert");
-        bool llama3 = StrictJson.Text(Need(first, "the first pre-tokenizer", "type")) == "Split";
-        if (llama3)
+        bool split = StrictJson.Text(Need(first, "the first pre-tokenizer", "type")) == "Split";
+        bool qwen = false;
+        if (split)
         {
             Fields(steps[0], "Split", "type", "pattern", "behavior", "invert");
             Dictionary<string, JsonElement> pattern = Fields(Need(first, "Split", "pattern"), "Split's pattern", "Regex");
-            Require(pattern, "Split's pattern", "Regex", v => StrictJson.Text(v) == Llama3Pattern, "Llama 3's; no other pattern is supported");
+            qwen = StrictJson.Text(Need(pattern, "Split's pattern", "Regex")) == QwenPattern;
+            Require(pattern, "Split's pattern", "Regex", v => qwen || StrictJson.Text(v) == Llama3Pattern, "Llama 3's or Qwen's; no other pattern is supported");
             Require(first, "Split", "behavior", v => StrictJson.Text(v) == "Isolated", "\"Isolated\"");
             Require(first, "Split", "invert", v => v.ValueKind == JsonValueKind.False, "false");
         }
@@ -379,8 +394,8 @@ public sealed class HuggingFaceTokenizer
         Dictionary<string, JsonElement> second = CheckByteLevel(steps[1], "the second pre-tokenizer");
         Require(second, "ByteLevel", "add_prefix_space", v => v.ValueKind == JsonValueKind.False, "false");
         // Left out, it means true.
-        if (llama3 || second.ContainsKey("use_regex")) Require(second, "ByteLevel", "use_regex", v => v.ValueKind == (llama3 ? JsonValueKind.False : JsonValueKind.True), llama3 ? "false" : "true");
-        return llama3 ? Splitting.Llama3 : Splitting.DigitsAndGpt2;
+        if (split || second.ContainsKey("use_regex")) Require(second, "ByteLevel", "use_regex", v => v.ValueKind == (split ? JsonValueKind.False : JsonValueKind.True), split ? "false" : "true");
+        return qwen ? Splitting.Qwen : split ? Splitting.Llama3 : Splitting.DigitsAndGpt2;
     }
 
     private static Dictionary<string, JsonElement> CheckByteLevel(JsonElement value, string what)
@@ -500,8 +515,8 @@ public sealed class HuggingFaceTokenizer
         bool normalized = f["normalized"].ValueKind == JsonValueKind.True, special = f["special"].ValueKind == JsonValueKind.True;
         if (!seen.TryAdd(content, (normalized, special)))
             return seen[content] == (normalized, special) ? id : throw new InvalidDataException($"Added token {id} is listed twice, with different settings."); // Yi repeats one exactly
-        // A normalized token is looked for after the spaces are replaced, and gets the same treatment itself.
-        if (normalized && _splitting == Splitting.None) content = (_blockInFront ? Block.ToString() : "") + content.Replace(' ', Block);
+        // A normalized token is looked for in the normalized text, and is normalized itself.
+        if (normalized) content = Normalize(content);
         (normalized ? _addedNormalized : _added).Add(content, id);
         if (special) _special.Add(id);
         return id;

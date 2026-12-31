@@ -8,8 +8,20 @@ public sealed record ModelConfig(int Dim, int HiddenDim, int Layers, int Heads, 
     /// <summary>The settings no tensor shows; llama2.c's unless the model says otherwise.</summary>
     public ModelSettings Settings { get; init; } = ModelSettings.Llama2C;
 
-    /// <summary>Size of one attention head.</summary>
-    public int HeadSize => Dim / Heads;
+    private readonly int? _headSize; // null for dim / heads, so that a config that spells it out equals one that doesn't
+
+    /// <summary>Size of one attention head: dim / heads unless the model has its own, as some Qwen3 sizes do.</summary>
+    public int HeadSize
+    {
+        get => _headSize ?? Dim / Heads;
+        init => _headSize = Heads > 0 && value == Dim / Heads ? null : value;
+    }
+
+    /// <summary>Whether the head size is the model's own, so that the queries' width differs from <see cref="Dim"/>.</summary>
+    public bool HasOwnHeadSize => _headSize is not null;
+
+    /// <summary>Width of the query projection and of attention's output: heads × head size, which is <see cref="Dim"/> in most models.</summary>
+    public int QueryDim => Heads * HeadSize;
 
     /// <summary>Width of the key and value projections (grouped-query attention uses fewer heads for K and V).</summary>
     public int KvDim => KvHeads * HeadSize;
@@ -22,12 +34,16 @@ public sealed record ModelConfig(int Dim, int HiddenDim, int Layers, int Heads, 
     {
         if (Dim <= 0 || HiddenDim <= 0 || Layers <= 0 || Heads <= 0 || KvHeads <= 0 || VocabSize <= 0 || SeqLen <= 0)
             return "every size must be positive";
-        if (Dim % Heads != 0 || Heads % KvHeads != 0 || (Dim / Heads) % 2 != 0)
-            return "dim must split into an even head size, and heads into key/value heads";
-        if (Dim > Kernels.Int8MatMul.MaxK || HiddenDim > Kernels.Int8MatMul.MaxK) return $"dim and hidden_dim are at most {Kernels.Int8MatMul.MaxK}";
+        if (HasOwnHeadSize ? HeadSize <= 0 || HeadSize % 2 != 0 : Dim % Heads != 0 || (Dim / Heads) % 2 != 0)
+            return "the head size must be positive and even, and dim must split into heads unless the model has its own head size";
+        if (Heads % KvHeads != 0) return "heads must split into key/value heads";
+        if (Dim > Kernels.Int8MatMul.MaxK || HiddenDim > Kernels.Int8MatMul.MaxK || (long)Heads * HeadSize > Kernels.Int8MatMul.MaxK)
+            return $"dim, hidden_dim and heads × head size are at most {Kernels.Int8MatMul.MaxK}";
+        // That arithmetic's hash and formats list no head size, so a separate one must never go by its name.
+        if (HasOwnHeadSize && Settings.Arithmetic == ModelSettings.Int1) return $"{ModelSettings.Int1} has no head size of its own";
         if (SeqLen > 1 << 20) return "seq_len is at most 2^20";
         if (Layers > 1 << 16) return "at most 2^16 layers";
-        if ((long)VocabSize * Dim > Array.MaxLength || (long)HiddenDim * Dim > Array.MaxLength || (long)SeqLen * Layers * KvDim > Array.MaxLength)
+        if ((long)VocabSize * Dim > Array.MaxLength || (long)HiddenDim * Dim > Array.MaxLength || (HasOwnHeadSize && (long)QueryDim * Dim > Array.MaxLength) || (long)SeqLen * Layers * KvDim > Array.MaxLength)
             return "a tensor or the key/value cache would not fit in one array";
         return Settings.Problem();
     }

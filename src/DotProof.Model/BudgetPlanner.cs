@@ -152,10 +152,10 @@ public static class BudgetPlanner
     {
         int positions = Generator.PositionsNeeded(run.PromptTokens, run.MaxNewTokens, c.SeqLen);
         long m = Math.Clamp(prefillChunk, 1, Math.Max(1, BatchableTokens(c, run))); // rows in the largest batch
-        long dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim, vocab = c.VocabSize;
+        long dim = c.Dim, qd = c.QueryDim, kv = c.KvDim, hid = c.HiddenDim, vocab = c.VocabSize;
         long matrix = vocab * dim + 8 * vocab;
         long layer = TileLayout.LayerBytes(c);
-        long widest = Math.Max(dim, hid);
+        long widest = Math.Max(Math.Max(dim, qd), hid);
         int halves = c.Settings.ActivationBits / 8; // int8 rows the multiply takes per input row
         return new MemoryUse(
             Embedding: matrix,
@@ -165,7 +165,7 @@ public static class BudgetPlanner
             LayerBuffer: residentLayers < c.Layers ? layer : 0,
             TileBuffer: TileLayout.LargestTile(c, tileBytes),
             KeyValueCache: 2L * 4 * c.Layers * positions * kv,
-            Activations: 4 * m * (5 * dim + 2 * kv + 2 * hid) + 2L * 4 * positions * Transformer.AttentionThreads(c, run.MaxThreads),
+            Activations: 4 * m * (3 * dim + 2 * qd + 2 * kv + 2 * hid) + 2L * 4 * positions * Transformer.AttentionThreads(c, run.MaxThreads),
             // The multiply's scratch: int8 inputs (rows × widest input), one int64 per row, int32 outputs (rows × widest output, or the vocabulary for the classifier).
             Scratch: halves * m * widest + 8L * m + 4 * halves * Math.Max(m * widest, vocab),
             Logits: 4 * vocab,
@@ -193,10 +193,10 @@ public static class BudgetPlanner
 
     private static (long MatMul, long Attention, long Total) Forward(ModelConfig c, long rows, long logitsComputed)
     {
-        Int128 dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
-        Int128 perRow = c.Layers * (2 * dim * dim + 2 * kv * dim + 3 * dim * hid);
+        Int128 dim = c.Dim, qd = c.QueryDim, kv = c.KvDim, hid = c.HiddenDim;
+        Int128 perRow = c.Layers * (2 * qd * dim + 2 * kv * dim + 3 * dim * hid);
         Int128 matMul = (rows * perRow + logitsComputed * c.VocabSize * dim) * (c.Settings.ActivationBits / 8);
-        Int128 attention = c.Layers * 2 * dim * ((Int128)rows * (rows + 1) / 2); // row at position t attends to t + 1 positions, head size × heads = dim
+        Int128 attention = c.Layers * 2 * qd * ((Int128)rows * (rows + 1) / 2); // row at position t attends to t + 1 positions
         return (Saturate(matMul), Saturate(attention), Saturate(matMul + attention));
     }
 
@@ -218,7 +218,7 @@ public static class BudgetPlanner
         long Tiles(int i) => TileLayout.Count(tensors[i].Kind, tensors[i].Rows, tensors[i].Cols, tileBytes).Tiles;
         int[] fixedParts = c.SharedClassifier ? [0, tensors.Count - 2] : [0, tensors.Count - 2, tensors.Count - 1];
         long layerBytes = TileLayout.LayerBytes(c);
-        long layerTiles = Enumerable.Range(TileLayout.FirstTensorOfLayer(0), 9).Sum(Tiles);
+        long layerTiles = Enumerable.Range(TileLayout.FirstTensorOfLayer(c, 0), TileLayout.TensorsPerLayer(c)).Sum(Tiles);
         int streamed = c.Layers - resident;
         long loads = streamed == 0 ? 0 : streamed == 1 ? 1 : streamed * calls;
         long runBytes = Saturate(fixedParts.Sum(Bytes) + (Int128)(resident + loads) * layerBytes);

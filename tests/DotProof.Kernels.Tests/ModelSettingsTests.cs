@@ -201,7 +201,7 @@ public class ModelSettingsTests
         foreach (ModelSettings bad in new[]
         {
             Other with { RopeBase = 1 }, Other with { RopeLayout = (RopeLayout)7 }, Other with { NormEpsilonQ32 = -1 },
-            Other with { NormEpsilonQ32 = 1L << 32 }, Other with { QkNorm = true }, Other with { ActivationBits = 12 },
+            Other with { NormEpsilonQ32 = 1L << 32 }, Other with { ActivationBits = 12 },
         })
         {
             Assert.NotNull(bad.Problem());

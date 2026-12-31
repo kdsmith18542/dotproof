@@ -14,8 +14,8 @@ namespace DotProof.Model;
 /// <param name="RopeLayout">Which elements of a head are rotated together.</param>
 /// <param name="NormEpsilonQ32">RMSNorm's ε in Q32.32, the integer the arithmetic uses (see <see cref="RmsNorm.EpsilonToQ32"/>).</param>
 /// <param name="QkNorm">
-/// Whether queries and keys are normalized before attention, as in Qwen3. The formats record it so that adding it later
-/// doesn't change them; DotProof can't run it yet, so <see cref="Problem"/> rejects it.
+/// Whether each head's queries and keys go through an RMSNorm before the rotary embedding, as in Qwen3. Every layer then
+/// has two more sets of gains, one head long, which its heads share.
 /// </param>
 /// <param name="ActivationBits">
 /// How finely each input row of a matrix multiply is rounded: 8 bits, or 16 bits as two int8 halves, which stays much closer
@@ -62,7 +62,6 @@ public sealed record ModelSettings(int RopeBase, RopeLayout RopeLayout, long Nor
         if (!Enum.IsDefined(RopeLayout)) return "unknown rotary layout";
         if (NormEpsilonQ32 is < 0 or > MaxNormEpsilonQ32) return "the norm epsilon must be at least 0 and below 1";
         if (ActivationBits is not (8 or 16)) return "activations must have 8 or 16 bits";
-        if (QkNorm) return "query and key norms are not supported yet";
         return null;
     }
 

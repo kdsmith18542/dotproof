@@ -20,7 +20,7 @@ internal sealed partial class Commands
         new("--tokenizer", "FILE", "the model's tokenizer file"),
     ];
 
-    private static readonly Option Config = new("--config", "FILE", "config.json of a Hugging Face Llama model");
+    private static readonly Option Config = new("--config", "FILE", "config.json of a Hugging Face Llama or Qwen3 model");
     private static readonly Option Synthetic = new("--synthetic", null, "a small built-in test model with random weights; needs no download");
 
     private static readonly OptionGroup FromTiles = new("Running from tiles, with --manifest",

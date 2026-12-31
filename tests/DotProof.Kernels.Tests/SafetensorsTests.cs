@@ -43,7 +43,7 @@ public class SafetensorsTests
         byte[] full = SyntheticSafetensors.ModelFile("F32");
         ModelConfig tied = Config(SyntheticSafetensors.Config.Replace("\"tie_word_embeddings\": false", "\"tie_word_embeddings\": true")).Config;
         using (SafetensorsFile f = Open(full))
-            Assert.Contains("lm_head.weight is not part of", Assert.Throws<InvalidDataException>(() => QuantizedModel.FromSafetensors(f, tied)).Message);
+            Assert.Contains("lm_head.weight differs from model.embed_tokens.weight", Assert.Throws<InvalidDataException>(() => QuantizedModel.FromSafetensors(f, tied)).Message);
 
         // lm_head.weight sorts first, so its bytes are the first 4 × 512 × 64 of the data.
         using SafetensorsFile all = Open(full);
@@ -301,6 +301,7 @@ public class SafetensorsTests
         // Left out or null, ε is what Hugging Face's Llama uses: the same settings, and so the same hashes, as writing it.
         foreach (string eps in new[] { "", ",\"rms_norm_eps\":null", ",\"rms_norm_eps\":1e-06", ",\"rms_norm_eps\":0.000001" })
             Assert.Equal(m.Config, Config(Minimal.Replace(",\"rms_norm_eps\":1e-6", eps)).Config);
+        Assert.Equal(m.Config with { HeadSize = 16 }, Config(Minimal[..^1] + ",\"head_dim\":16}").Config);
         Assert.Equal([2, 7], Config(Minimal[..^1] + ",\"eos_token_id\":[7,2,7]}").StopTokens);
     }
 
@@ -310,7 +311,8 @@ public class SafetensorsTests
     [InlineData("\"mlp_bias\":true", "mlp_bias")]
     [InlineData("\"rope_interleaved\":true", "rope_interleaved")]
     [InlineData("\"hidden_act\":\"gelu\"", "hidden_act")]
-    [InlineData("\"hidden_act\":null,\"head_dim\":16", "head_dim")]
+    [InlineData("\"hidden_act\":null,\"head_dim\":15", "head size")]
+    [InlineData("\"head_dim\":1.5", "head_dim")]
     [InlineData("\"quantization_config\":{\"bits\":4}", "quantized")]
     [InlineData("\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":32.0}", "scaled rotary")]
     [InlineData("\"rope_scaling\":{\"type\":\"linear\",\"factor\":2.0}", "scaled rotary")]

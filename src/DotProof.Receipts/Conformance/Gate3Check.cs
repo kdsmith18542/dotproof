@@ -172,7 +172,7 @@ public static class Gate3Check
             ("the other pair layout, trusted reseal", Resettle(h.Settings with { RopeLayout = 1 - h.Settings.RopeLayout }), Full()),
             ("another norm epsilon, trusted reseal", Resettle(h.Settings with { NormEpsilonQ32 = h.Settings.NormEpsilonQ32 + 1 }), Full()),
             ("another norm epsilon, trusted reseal, only one step rechecked", Resettle(h.Settings with { NormEpsilonQ32 = h.Settings.NormEpsilonQ32 + 1 }), Spot(mid)),
-            ("query and key norms claimed, trusted reseal", Resettle(h.Settings with { QkNorm = true }), None()),
+            ("query and key norms claimed or denied, trusted reseal", Resettle(h.Settings with { QkNorm = !h.Settings.QkNorm }), Full()),
             ("settings of the other version, trusted reseal", Resettle(otherSettings), Full()),
             ("stop tokens changed, seal left as it was", good with { Chain = With(Steps(), header: h with { StopTokens = [.. h.StopTokens, 499] }) }, None()),
             ("a stop token the run went past, trusted reseal", key.Seal(With(Steps(), header: h with { StopTokens = StopTokens.Normalize([.. h.StopTokens, honest.Steps[mid].Token]) })), None()),

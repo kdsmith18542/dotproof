@@ -40,7 +40,7 @@ public sealed record TensorTiles(string Name, TensorKind Kind, int Rows, int Col
 /// <remarks>
 /// <para>
 /// Tensors come in the order <see cref="QuantizedModel.Sha256"/> hashes them: the embedding; for each layer its
-/// attention gains, wq, wk, wv, wo, FFN gains, w1, w2 and w3; the final gains; the classifier (listed even when it is
+/// attention gains, wq, wk, wv, wo, the query and key gains if it has them, FFN gains, w1, w2 and w3; the final gains; the classifier (listed even when it is
 /// the embedding, with the same tiles). A matrix is cut into tiles of whole rows of int8 values (as many rows as fit
 /// in the tile size, at least one), followed by tiles of its int64 row scales; gains are cut into runs of int32 values.
 /// </para>
@@ -61,16 +61,21 @@ public static class TileLayout
     /// <summary>Every tensor's name, kind and shape, in order.</summary>
     public static IReadOnlyList<(string Name, TensorKind Kind, int Rows, int Cols)> Tensors(ModelConfig c)
     {
-        int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim;
+        int dim = c.Dim, kv = c.KvDim, hid = c.HiddenDim, qd = c.QueryDim;
         var list = new List<(string, TensorKind, int, int)> { ("embedding", TensorKind.Matrix, c.VocabSize, dim) };
         for (int l = 0; l < c.Layers; l++)
         {
             string p = $"layers.{l}.";
             list.Add((p + "attention_norm", TensorKind.Gains, dim, 1));
-            list.Add((p + "wq", TensorKind.Matrix, dim, dim));
+            list.Add((p + "wq", TensorKind.Matrix, qd, dim));
             list.Add((p + "wk", TensorKind.Matrix, kv, dim));
             list.Add((p + "wv", TensorKind.Matrix, kv, dim));
-            list.Add((p + "wo", TensorKind.Matrix, dim, dim));
+            list.Add((p + "wo", TensorKind.Matrix, dim, qd));
+            if (c.Settings.QkNorm)
+            {
+                list.Add((p + "q_norm", TensorKind.Gains, c.HeadSize, 1));
+                list.Add((p + "k_norm", TensorKind.Gains, c.HeadSize, 1));
+            }
             list.Add((p + "ffn_norm", TensorKind.Gains, dim, 1));
             list.Add((p + "w1", TensorKind.Matrix, hid, dim));
             list.Add((p + "w2", TensorKind.Matrix, dim, hid));
@@ -82,7 +87,10 @@ public static class TileLayout
     }
 
     /// <summary>Index of layer <paramref name="layer"/>'s first tensor in <see cref="Tensors"/>.</summary>
-    public static int FirstTensorOfLayer(int layer) => 1 + 9 * layer;
+    public static int FirstTensorOfLayer(ModelConfig c, int layer) => 1 + TensorsPerLayer(c) * layer;
+
+    /// <summary>Tensors in each layer: 9, or 11 with query and key norms.</summary>
+    public static int TensorsPerLayer(ModelConfig c) => c.Settings.QkNorm ? 11 : 9;
 
     /// <summary>Why a manifest can't have this tile size, or null.</summary>
     internal static string? TileBytesProblem(int tileBytes) =>
@@ -143,7 +151,7 @@ public static class TileLayout
 
     /// <summary>Bytes one transformer layer holds in memory.</summary>
     public static long LayerBytes(ModelConfig c) =>
-        Tensors(c).Skip(FirstTensorOfLayer(0)).Take(9).Sum(t => TensorBytes(t.Kind, t.Rows, t.Cols));
+        Tensors(c).Skip(FirstTensorOfLayer(c, 0)).Take(TensorsPerLayer(c)).Sum(t => TensorBytes(t.Kind, t.Rows, t.Cols));
 
     /// <summary>The config's eight sizes as int32, in the order <see cref="QuantizedModel.Sha256"/> and manifests list them.</summary>
     public static int[] ConfigInts(ModelConfig c) =>
@@ -315,6 +323,8 @@ public sealed record ModelManifest(string Arithmetic, byte[] ModelSha256, byte[]
     {
         (QuantLayer l, "attention_norm") => l.AttNorm,
         (QuantLayer l, "ffn_norm") => l.FfnNorm,
+        (QuantLayer { QNorm: int[] g }, "q_norm") => g,
+        (QuantLayer { KNorm: int[] g }, "k_norm") => g,
         _ => throw new ArgumentException($"No gains {name}."),
     };
 
