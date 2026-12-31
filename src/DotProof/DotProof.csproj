@@ -11,7 +11,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>DotProof</PackageId>
-    <Description>Runs small Llama-type language models with bit-exact integer arithmetic, and records signed receipts that anyone can check by running the model again. Every CPU gives the same bits. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
+    <Description>Runs small Llama-type and Qwen3 language models with bit-exact integer arithmetic, and records signed receipts that anyone can check by running the model again. Every CPU gives the same bits. Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519.</Description>
     <PackageTags>llm;inference;deterministic;reproducible;integer;quantization;receipt;verification;post-quantum;ml-dsa</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- This project's own library is empty, so leave it out. PackLibraries adds the three real ones. -->

@@ -35,7 +35,7 @@ dotnet add package DotProof --prerelease
 dotnet add package DotProof.Contracts --prerelease
 ```
 
-If NuGet doesn't have [the first preview](https://www.nuget.org/packages/DotProof.Tool) yet, or you want the latest code, [build the packages](docs/development.md#packages) from this repository.
+If you want the latest code, [build the packages](docs/development.md#packages) from this repository.
 
 ## Quick start
 

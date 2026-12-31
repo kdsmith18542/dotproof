@@ -2,7 +2,7 @@
 
 Run a small language model and get a signed receipt that anyone can check by running it again.
 
-DotProof runs Llama-type models with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
+DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
 
 ## Install
 
@@ -42,7 +42,7 @@ A real verifier gets the signer's public key separately, and trusts only that ke
 | Namespace | What it does |
 | --- | --- |
 | `DotProof.Kernels` | integer matrix multiply, attention, softmax and the other operations, with fast paths for x64 and Arm64 |
-| `DotProof.Model` | loads llama2.c and Hugging Face Llama weights, runs them, and plans memory use |
+| `DotProof.Model` | loads llama2.c weights, and Llama and Qwen3 weights from Hugging Face, runs them, and plans memory use |
 | `DotProof.Receipts` | records, signs and verifies receipts, model manifests, key rotations and revocations; checks contracts and their runs |
 
 Receipts are signed with both ML-DSA-65 (post-quantum) and Ed25519, and both signatures must be valid.

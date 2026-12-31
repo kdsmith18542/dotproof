@@ -2,7 +2,7 @@
 
 The `dotproof` command runs a small language model and writes a signed receipt that anyone can check by running the model again.
 
-DotProof runs Llama-type models with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
+DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so every CPU gives exactly the same bits. A receipt records each step of a run. Someone with the same model files can recompute it on a different machine, and any difference means the receipt is wrong.
 
 ## Install
 
@@ -40,7 +40,7 @@ dotproof record --key keys/signing-key.json --model-dir models --prompt "Once up
 dotproof verify --trust keys/public-key.json --model-dir models story.receipt.json
 ```
 
-Other llama2.c models work with `--model` and `--tokenizer`, and Hugging Face Llama models with `--model`, `--config` and `--tokenizer`. See [Models](https://github.com/kdsmith18542/dotproof/blob/main/docs/models.md) for what is supported.
+Other llama2.c models work with `--model` and `--tokenizer`, and Llama and Qwen3 models from Hugging Face with `--model`, `--config` and `--tokenizer`. See [Models](https://github.com/kdsmith18542/dotproof/blob/main/docs/models.md) for what is supported.
 
 ## Commands
 

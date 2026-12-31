@@ -209,13 +209,13 @@ dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
 3. Rehearse. This checks the version, packages and notes, and publishes nothing:
 
    ```sh
-   gh workflow run release.yml -f version=0.1.0-preview.1
+   gh workflow run release.yml -f version=0.1.0-preview.2
    ```
 
 4. Publish. A version on NuGet can be hidden, but never deleted or replaced.
 
    ```sh
-   gh workflow run release.yml -f version=0.1.0-preview.1 -f publish=true
+   gh workflow run release.yml -f version=0.1.0-preview.2 -f publish=true
    ```
 
 The workflow then tags the commit and makes a GitHub release with the notes. If a push fails halfway, choose "Re-run failed jobs" on that run instead of starting another.
