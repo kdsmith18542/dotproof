@@ -39,13 +39,12 @@ internal sealed partial class Commands
         Need("--trust", "the public key you trust");
         PlanContract contract = ReadFile(Need("--contract", "the contract you expect"), ContractFile.Read);
         IReadOnlyList<ReceiptPublicKey> trusted = ResolveTrust(TrustedKey());
-        var receipts = _options.List("--receipts").Select(f => ReadFile(f, ReceiptFile.Read)).ToList();
+        var receipts = _options.List("--receipts").Select(f => ReadFile(f, ReceiptFile.Read, MaxLargeFile)).ToList();
         VerifyResult result;
         SealedContractRun? run = null;
-        string text = File.ReadAllText(file);
         try
         {
-            run = ContractFile.ReadRun(text);
+            run = ContractFile.ReadRun(Text(ReadBytes(file, MaxSmallFile)));
             result = ContractRunVerifier.Verify(run, contract, receipts, trusted);
         }
         catch (Exception e) when (IsBadContent(e)) { result = Failed("read", e.Message); }

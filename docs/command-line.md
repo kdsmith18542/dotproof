@@ -29,6 +29,7 @@ dotproof COMMAND [options]
 - Lists such as `F1,F2` are separated by commas without spaces.
 - `--path` picks a CPU path by name: `Scalar`, `Avx2`, `AvxVnni`, `Avx512Vnni`, `AdvSimd` or `ArmDot`. By default `dotproof` picks a vector path when the machine has one. Every path gives the same result.
 - `record`, `rotate`, `revoke`, `link` and `tiles` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
+- A receipt or manifest can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract or run up to 16 MiB. Larger files are refused.
 - `--threads` defaults to 1. The thread count never changes a result.
 
 ### Exit codes

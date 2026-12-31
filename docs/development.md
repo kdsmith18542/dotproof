@@ -186,10 +186,11 @@ To install the tool from there, for every folder on this machine:
 dotnet tool install --global DotProof.Tool --prerelease --source artifacts/packages
 ```
 
-To test the library package, record and verify a receipt with only the package installed. NuGet keeps an unpacked copy in `artifacts/package-cache`, so delete that folder before testing the same version again.
+To test the library packages, record and verify a receipt with only DotProof installed, and compile, run and verify a contract with only DotProof.Contracts installed. NuGet keeps an unpacked copy in `artifacts/package-cache`, so delete that folder before testing the same version again.
 
 ```sh
 dotnet run -c Release --project tests/DotProof.PackageTest
+dotnet run -c Release --project tests/DotProof.Contracts.PackageTest
 ```
 
 To test the tool package, install it in a folder and run the test script with Bash. Uninstall it before installing the same version again. With a folder that holds stories260K as an argument, the script tests that model too.

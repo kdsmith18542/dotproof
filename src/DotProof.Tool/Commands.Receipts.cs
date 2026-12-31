@@ -113,7 +113,7 @@ internal sealed partial class Commands
         IReadOnlyList<ReceiptPublicKey> trusted = ResolveTrust(root);
         var links = _options.List("--links").Select(f => ReadFile(f, ReceiptFile.ReadReceiptLink)).ToList();
         var stamps = _options.List("--timestamps").Select(f => (File: f, Proof: ReadProof(f))).ToList();
-        var blocks = _options.Value("--blocks") is string b ? ReadFile(b, BitcoinHeader.ReadList) : new Dictionary<uint, BitcoinHeader>();
+        var blocks = _options.Value("--blocks") is string b ? ReadFile(b, BitcoinHeader.ReadList, int.MaxValue) : new Dictionary<uint, BitcoinHeader>();
         FileModel? source = replay == "none" || tiled ? null : OpenFileModel();
         (SealedManifest? manifest, ITileStore? store) = tiled ? OpenTiledModel(trusted) : default;
         _out.WriteLine($"Trusting key {root.KeyIdHex}; {(replay == "none" ? "no replay" : $"replay {replay} on {path}{(tiled ? ", from tiles" : "")}")}");
@@ -124,18 +124,18 @@ internal sealed partial class Commands
         foreach (string file in files)
         {
             // The bytes a timestamp is checked against are the ones the receipt is read from.
-            byte[] content = File.ReadAllBytes(file);
-            bytes.Add(content);
+            byte[] content = [];
             VerifyResult result;
             try
             {
-                using var text = new StreamReader(new MemoryStream(content));
-                SealedReceipt receipt = ReceiptFile.Read(text.ReadToEnd());
+                content = ReadBytes(file, MaxLargeFile);
+                SealedReceipt receipt = ReceiptFile.Read(Text(content));
                 read.Add(receipt);
                 result = VerifyOne(receipt);
             }
             catch (TileException e) { result = Failed("tiles", e.Message); }
             catch (Exception e) when (IsBadContent(e)) { result = Failed("read", e.Message); }
+            bytes.Add(content);
             if (!result.Passed) failed++;
             Report(file, result);
         }

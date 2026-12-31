@@ -63,6 +63,38 @@ public class UntrustedInputTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(ReaderNames))]
+    public void Every_reader_refuses_a_field_that_is_there_twice(string reader)
+    {
+        string good = Readers[reader].Json;
+        foreach (string path in Paths(JsonNode.Parse(good)!, "").Where(p => !char.IsAsciiDigit(p[^1]) || p.Split('/')[^1].Length > 1))
+        {
+            // The object that holds the field is written with the field's own value in front once more, so only the repetition is wrong.
+            JsonNode root = JsonNode.Parse(good)!, at = root;
+            string[] parts = path[1..].Split('/');
+            foreach (string p in parts[..^1]) at = at is JsonArray a ? a[int.Parse(p)]! : at[p]!;
+            string whole = at.ToJsonString();
+            const string mark = "\"@@\"";
+            string twice = $"{{\"{parts[^1]}\":{at[parts[^1]]?.ToJsonString() ?? "null"},{whole[1..]}";
+            string json = parts.Length == 1 ? twice : Marked(root, "/" + string.Join('/', parts[..^1])).Replace(mark, twice);
+            Refused(reader, json, $"{path} twice");
+        }
+
+        static string Marked(JsonNode root, string path)
+        {
+            Set(root, path, "@@");
+            return root.ToJsonString();
+        }
+    }
+
+    [Fact]
+    public void A_long_name_for_the_format_is_cut_short_in_the_message()
+    {
+        string json = Readers["receipt"].Json.Replace(ReceiptFormat.Format, new string('x', 100_000));
+        Assert.True(Assert.Throws<InvalidDataException>(() => ReceiptFile.Read(json)).Message.Length < 200);
+    }
+
     // The paths of an object's fields, and of the first item of each list.
     private static IEnumerable<string> Paths(JsonNode node, string path)
     {
@@ -167,6 +199,31 @@ public class UntrustedInputTests
             Assert.Contains("tile_bytes", errors.ToString());
         }
         finally { File.Delete(file); }
+    }
+
+    [Theory]
+    [InlineData(0, 4, 1)]
+    [InlineData(-5, 4, 1)]
+    [InlineData(3, 0, 1)]
+    [InlineData(3, -5, 1)]
+    [InlineData(3, 4, 0)]
+    public void Both_ways_to_plan_refuse_a_run_that_makes_no_sense(int prompt, int steps, int threads)
+    {
+        var run = new RunShape(prompt, steps, MaxThreads: threads);
+        Assert.Throws<ArgumentOutOfRangeException>(() => BudgetPlanner.Plan(Manifest, run, new Budget(1 << 30)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BudgetPlanner.PlanFor(Manifest, run, 0, 1));
+    }
+
+    [Fact]
+    public void Neither_way_to_plan_fits_a_prompt_longer_than_the_context()
+    {
+        var run = new RunShape(Manifest.Config.SeqLen + 1, 4);
+        foreach (BudgetPlan plan in new[] { BudgetPlanner.Plan(Manifest, run, new Budget(1 << 30)), BudgetPlanner.PlanFor(Manifest, run, 0, 1) })
+        {
+            Assert.False(plan.Fits);
+            Assert.Contains("the model's context is", plan.Reason);
+        }
+        Assert.True(BudgetPlanner.PlanFor(Manifest, run with { PromptTokens = Manifest.Config.SeqLen }, 0, 1).Fits);
     }
 
     [Fact]

@@ -37,7 +37,7 @@ internal sealed partial class Commands
         int prompt = Given("--tokens") ? Integers("--tokens", ' ').Length : (int)Number("--prompt-tokens", 1, 1);
         var run = new RunShape(prompt, (int)Number("--steps", 256, 1), _options.Has("--sampling"), Threads());
         long? maxMacs = Given("--max-macs") ? Number("--max-macs", 0, 0, long.MaxValue) : null;
-        ModelManifest m = ReadFile(file, ManifestFile.Read).Manifest;
+        ModelManifest m = ReadFile(file, ManifestFile.Read, MaxLargeFile).Manifest;
         BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(memory, maxMacs));
         _out.WriteLine("(planned from the manifest's config alone; its signatures are not checked)");
         PrintPlan(m, run, plan);
@@ -56,8 +56,7 @@ internal sealed partial class Commands
         foreach (string file in _options.Files)
         {
             VerifyResult result;
-            string text = File.ReadAllText(file);
-            try { result = ManifestVerifier.Verify(ManifestFile.Read(text), new ManifestVerifyOptions(trusted, store)); }
+            try { result = ManifestVerifier.Verify(ManifestFile.Read(Text(ReadBytes(file, MaxLargeFile))), new ManifestVerifyOptions(trusted, store)); }
             catch (Exception e) when (IsBadContent(e)) { result = Failed("read", e.Message); }
             if (!result.Passed) failed++;
             Report(file, result);

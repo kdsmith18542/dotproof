@@ -151,10 +151,31 @@ internal sealed partial class Commands
 
     // Reading files
 
-    // Reads a file, naming it if its contents are wrong.
-    private static T ReadFile<T>(string file, Func<string, T> parse)
+    // Reading JSON takes many times the file's size in memory, so files that may come from anyone have a limit. Receipts and
+    // manifests grow with the run and the model: a step takes about 400 bytes and a tile about 80.
+    private const int MaxSmallFile = 16 << 20, MaxLargeFile = 128 << 20;
+
+    // Reads a whole file, but stops at the limit. The length isn't enough to go by: a pipe has none.
+    private static byte[] ReadBytes(string file, int most)
     {
-        string text = File.ReadAllText(file);
+        using FileStream f = File.OpenRead(file);
+        var content = new MemoryStream();
+        byte[] buffer = new byte[1 << 16];
+        bool tooLarge = f.CanSeek && f.Length > most;
+        for (int n; !tooLarge && (n = f.Read(buffer)) > 0; tooLarge = content.Length > most) content.Write(buffer, 0, n);
+        return tooLarge ? throw new InvalidDataException($"{file} is too large: at most {most} bytes are read.") : content.ToArray();
+    }
+
+    private static string Text(byte[] content)
+    {
+        using var reader = new StreamReader(new MemoryStream(content));
+        return reader.ReadToEnd();
+    }
+
+    // Reads a file, naming it if its contents are wrong.
+    private static T ReadFile<T>(string file, Func<string, T> parse, int most = MaxSmallFile)
+    {
+        string text = Text(ReadBytes(file, most));
         try { return parse(text); }
         catch (Exception e) when (e is InvalidDataException or JsonException or FormatException or ArgumentException)
         {
@@ -182,11 +203,36 @@ internal sealed partial class Commands
     private IReadOnlyList<ReceiptPublicKey> ResolveTrust(ReceiptPublicKey root)
     {
         var rotations = _options.List("--rotations").Select(f => ReadFile(f, ReceiptFile.ReadRotation)).ToList();
-        var revocations = _options.List("--revocations").Select(f => ReadFile(f, ReceiptFile.ReadRevocation)).ToList();
+        var revocations = new List<SealedRevocation>();
+        foreach (string file in _options.List("--revocations"))
+        {
+            SealedRevocation r = ReadFile(file, ReceiptFile.ReadRevocation);
+            // The library ignores a list that doesn't count. Here that would leave a key trusted that the caller means to drop.
+            string? problem = !r.Revocation.Issuer.SameKey(root) ? $"it is from key {r.Revocation.Issuer.KeyIdHex[..16]}, and only the trusted root {root.KeyIdHex[..16]} can revoke keys"
+                : r.SealValid() ? null : "its seal is INVALID";
+            if (problem is not null) throw new CheckFailedException($"{file}: this revocation list doesn't count, so nothing was checked: {problem}");
+            revocations.Add(r);
+        }
         if (rotations.Count == 0 && revocations.Count == 0) return [root];
         IReadOnlyList<ReceiptPublicKey> trusted = KeyRotationVerifier.Resolve(rotations, [root], revocations);
         _out.WriteLine($"Trust from {root.KeyIdHex[..16]} through {rotations.Count} rotation(s) and {revocations.Count} revocation(s): {trusted.Count} trusted key(s).");
+        WarnOfSuccessors(root, trusted, rotations, revocations);
         return trusted;
+    }
+
+    // Names the keys that are trusted only because a key that is now revoked handed trust to them. A thief can do that too.
+    // A root that revoked itself has retired in favour of its successor, so that is no reason to warn.
+    private void WarnOfSuccessors(ReceiptPublicKey root, IReadOnlyList<ReceiptPublicKey> trusted, List<SealedRotation> rotations, List<SealedRevocation> revocations)
+    {
+        if (revocations.Count == 0) return;
+        var revoked = revocations.SelectMany(r => r.Revocation.RevokedKeyIds).Select(Convert.ToHexStringLower).ToHashSet();
+        foreach (ReceiptPublicKey key in trusted.Where(k => !k.SameKey(root)))
+        {
+            var from = rotations.Where(r => r.Rotation.NewKey.SameKey(key) && r.OldSealValid() && r.NewSealValid()).Select(r => r.Rotation.OldKey).ToList();
+            if (from.Any(k => k.SameKey(root) || trusted.Any(t => t.SameKey(k)))) continue;
+            if (from.FirstOrDefault(k => revoked.Contains(k.KeyIdHex)) is { } old)
+                _out.WriteLine($"Warning: key {key.KeyIdHex} is still trusted, but only through key {old.KeyIdHex[..16]}, which is revoked. If you don't know it, have the root revoke it too.");
+        }
     }
 
     // Reporting checks

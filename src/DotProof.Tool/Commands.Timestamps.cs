@@ -38,12 +38,10 @@ internal sealed partial class Commands
             if (!wasFinished && !calendars.Upgrade(proof, _out.WriteLine)) { waiting++; continue; }
             if (!wasFinished)
             {
-                // Read the new proof back before it replaces the old one, and replace it in one step.
+                // Read the new proof back before it replaces the old one.
                 byte[] bytes = proof.ToArray();
                 OtsProof.Parse(bytes);
-                string part = file + ".part";
-                File.WriteAllBytes(part, bytes);
-                File.Move(part, file, overwrite: true);
+                Replace(file, bytes);
             }
             IEnumerable<uint> heights = proof.Root.Attestations().Where(a => a.Attestation.BitcoinHeight is not null).Select(a => a.Attestation.BitcoinHeight!.Value).Distinct().Order();
             _out.WriteLine($"  Finished: Bitcoin block {string.Join(" or ", heights)}. To check it, verify needs that block's header (--blocks).");
@@ -53,7 +51,7 @@ internal sealed partial class Commands
 
     private static OtsProof ReadProof(string file)
     {
-        byte[] bytes = File.ReadAllBytes(file);
+        byte[] bytes = ReadBytes(file, OtsProof.MaxFileSize);
         try { return OtsProof.Parse(bytes); }
         catch (Exception e) when (e is InvalidDataException or ArgumentException) { throw new InvalidDataException($"{file}: {e.Message}", e); }
     }

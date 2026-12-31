@@ -162,7 +162,7 @@ public static class ManifestFile
     public static SealedManifest Read(string json)
     {
         ManifestDto dto = ReceiptFile.Parse(json, ManifestJson.Default.ManifestDto, "Not a manifest", "Empty manifest.");
-        if (dto.Format is not (ManifestFormat.Format or ManifestFormat.Format2)) throw new InvalidDataException($"Unknown manifest format {dto.Format ?? "(none)"}.");
+        if (dto.Format is not (ManifestFormat.Format or ManifestFormat.Format2)) throw new InvalidDataException($"Unknown manifest format {ReceiptFile.Short(dto.Format) ?? "(none)"}.");
         ConfigDto cd = Need(dto.Config, "config");
         var config = new ModelConfig(cd.Dim, cd.HiddenDim, cd.Layers, cd.Heads, cd.KvHeads, cd.VocabSize, cd.SeqLen, cd.SharedClassifier);
         // Each format has its own fields; one that belongs to the other format is an error, never ignored.
@@ -253,7 +253,7 @@ internal sealed record TensorDto(
     [property: JsonPropertyName("cols")] int Cols,
     [property: JsonPropertyName("tiles")] string?[]? Tiles);
 
-// Source-generated, so the trimmed WebAssembly build can read and write manifests.
-[JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+// Source-generated, so the trimmed WebAssembly build can read and write manifests. As in receipts, a field that is there twice is refused.
+[JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(ManifestDto))]
 internal sealed partial class ManifestJson : JsonSerializerContext;

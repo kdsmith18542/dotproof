@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Fixes from an outside review. Receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
+
+### Now refused
+
+- A revocation list that has an invalid seal, or isn't from the `--trust` root, stops the command with exit code 1. Before, it was ignored, so the key it was meant to revoke stayed trusted. The library's `KeyRotationVerifier.Resolve` still ignores such a list.
+- Receipts, manifests, keys, rotations, revocation lists and links with a field that is there twice. Contracts and runs already were.
+- Files over a size limit: 128 MiB for receipts and manifests, 16 MiB for keys, rotations, revocation lists, links, contracts and runs. The limits apply to the `dotproof` commands, not to the library.
+- A `config.json` with a `partial_rotary_factor` other than 1.
+- `BudgetPlanner.PlanFor` throws for a run that makes no sense, as `Plan` does, and says that a prompt longer than the context doesn't fit.
+
+### Fixed
+
+- `upgrade` no longer writes through a symbolic link at `FILE.ots.part`, and doesn't read more than 1 MiB of a proof.
+- A command that is given revocation lists warns about keys that are trusted only through a revoked key.
+- The documentation gives the error of `RmsNorm` for sparse vectors, which can be far more than 0.5 steps.
+
 ## 0.1.0-preview.2
 
 More models: Qwen3, weights split over several files, and the tokenizers of Llama 2 and Llama 3.

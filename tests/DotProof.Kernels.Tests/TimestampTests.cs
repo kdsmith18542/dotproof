@@ -381,8 +381,16 @@ public class TimestampTests
         Assert.Equal(2, Tool("stamp", file).Code); // it already has a proof
         Assert.Equal(1, Tool("upgrade", file + ".ots").Code);
         inBlock = true;
+        // A link planted where the new proof might be written first must not lead to another file being overwritten.
+        string other = file + ".other", planted = file + ".ots.part";
+        File.WriteAllText(other, "precious");
+        if (!OperatingSystem.IsWindows()) File.CreateSymbolicLink(planted, other); // links need a privilege there
         (int code, string finished) = Tool("upgrade", file + ".ots");
         Assert.Equal(0, code);
+        Assert.Equal("precious", File.ReadAllText(other));
+        Assert.Null(new FileInfo(file + ".ots").LinkTarget);
+        string[] left = OperatingSystem.IsWindows() ? [] : [planted];
+        Assert.Equal(left, Directory.GetFiles(Path.GetDirectoryName(file)!, "*.part"));
         Assert.Contains("Finished: Bitcoin block 1234.", finished);
         Assert.Contains(OtsProof.Parse(File.ReadAllBytes(file + ".ots")).Root.Attestations(), a => a.Attestation.BitcoinHeight == 1234);
         Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);

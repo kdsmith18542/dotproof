@@ -87,18 +87,15 @@ public static class BudgetPlanner
     public static BudgetPlan Plan(ModelConfig c, int tileBytes, RunShape run, Budget budget)
     {
         ArgumentNullException.ThrowIfNull(c);
-        ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(budget);
         if (c.Problem() is string problem) throw new ArgumentException($"The config can't be run: {problem}.", nameof(c));
         if (TileLayout.TileBytesProblem(tileBytes) is string tileProblem) throw new ArgumentException($"{tileProblem}, not {tileBytes}.", nameof(tileBytes));
-        ArgumentOutOfRangeException.ThrowIfLessThan(run.PromptTokens, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxNewTokens, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxThreads, 1);
+        CheckShape(run);
         ArgumentOutOfRangeException.ThrowIfNegative(budget.MemoryBytes);
 
         int p = run.PromptTokens;
         long minimum = Memory(c, tileBytes, run, 0, 1).Total;
-        if (p > c.SeqLen) return Describe(c, tileBytes, run, budget, 0, 1, false, $"the prompt has {p} tokens; the model's context is {c.SeqLen}", minimum);
+        if (p > c.SeqLen) return Describe(c, tileBytes, run, budget, 0, 1, false, TooLong(c, run), minimum);
 
         // Most resident layers first, then the largest prompt batch that still fits.
         for (int resident = c.Layers; resident >= 0; resident--)
@@ -128,11 +125,12 @@ public static class BudgetPlanner
     /// <summary>
     /// The plan with exactly <paramref name="residentLayers"/> resident layers and prompt batches of
     /// <paramref name="prefillChunk"/> tokens, with its predicted memory, compute and store reads, whatever the budget.
+    /// It fits unless the prompt is longer than the model's context.
     /// </summary>
     public static BudgetPlan PlanFor(ModelManifest manifest, RunShape run, int residentLayers, int prefillChunk)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        ArgumentNullException.ThrowIfNull(run);
+        CheckShape(run);
         ModelConfig c = manifest.Config;
         if (c.Problem() is string problem) throw new ArgumentException($"The config can't be run: {problem}.", nameof(manifest));
         if (TileLayout.TileBytesProblem(manifest.TileBytes) is string tileProblem) throw new ArgumentException($"{tileProblem}, not {manifest.TileBytes}.", nameof(manifest));
@@ -140,8 +138,19 @@ public static class BudgetPlanner
         ArgumentOutOfRangeException.ThrowIfGreaterThan(residentLayers, c.Layers);
         ArgumentOutOfRangeException.ThrowIfLessThan(prefillChunk, 1);
         long minimum = Memory(c, manifest.TileBytes, run, 0, 1).Total;
-        return Describe(c, manifest.TileBytes, run, new Budget(long.MaxValue), residentLayers, prefillChunk, true, "as chosen", minimum);
+        return Describe(c, manifest.TileBytes, run, new Budget(long.MaxValue), residentLayers, prefillChunk,
+            run.PromptTokens <= c.SeqLen, run.PromptTokens <= c.SeqLen ? "as chosen" : TooLong(c, run), minimum);
     }
+
+    private static void CheckShape(RunShape run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentOutOfRangeException.ThrowIfLessThan(run.PromptTokens, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxNewTokens, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(run.MaxThreads, 1);
+    }
+
+    private static string TooLong(ModelConfig c, RunShape run) => $"the prompt has {run.PromptTokens} tokens; the model's context is {c.SeqLen}";
 
     // Tokens known before the run starts, which are the ones that can share a batch.
     private static int BatchableTokens(ModelConfig c, RunShape run) =>

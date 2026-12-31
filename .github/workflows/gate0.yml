@@ -184,7 +184,8 @@ jobs:
           if-no-files-found: error
 
   # The NuGet packages: packing the solution must give DotProof, DotProof.Contracts and DotProof.Tool and nothing else, with the right contents, and a
-  # project that has only the DotProof package must be able to record and verify a receipt. Nothing is published.
+  # project that has only the DotProof package must be able to record and verify a receipt, and one that has only DotProof.Contracts
+  # to compile, run and verify a contract. Nothing is published.
   package:
     name: package
     runs-on: ubuntu-24.04
@@ -263,13 +264,15 @@ jobs:
         run: >-
           dotnet run -c Release --project tests/DotProof.PackageTest --
           tests/DotProof.Kernels.Tests/gate3-fixture.receipt.json tests/DotProof.Kernels.Tests/gate3-fixture.public-key.json
+      - name: Compile, run and verify a contract with only the contracts package installed
+        run: dotnet run -c Release --project tests/DotProof.Contracts.PackageTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: artifacts/packages
           if-no-files-found: error
 
-  # The same package, installed in a project on .NET 10 with only the .NET 10 SDK.
+  # The same packages, each installed in a project on .NET 10 with only the .NET 10 SDK.
   package-net10:
     name: package on ${{ matrix.os }}, .NET 10
     needs: package
@@ -295,6 +298,8 @@ jobs:
         run: >-
           dotnet run -c Release --project tests/DotProof.PackageTest --
           tests/DotProof.Kernels.Tests/gate3-fixture.receipt.json tests/DotProof.Kernels.Tests/gate3-fixture.public-key.json
+      - name: Compile, run and verify a contract with only the contracts package installed
+        run: dotnet run -c Release --project tests/DotProof.Contracts.PackageTest
 
   # The dotproof tool, installed from its package: tests/tool-test.sh runs its commands, and it verifies the receipts and manifests that
   # the runners wrote on every machine. Its own receipts go to the cross-verify job, which replays them with the Gate 3 runner.

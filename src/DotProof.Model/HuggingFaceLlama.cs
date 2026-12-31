@@ -18,10 +18,10 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
     public const int DefaultActivationBits = 16;
 
     /// <summary>
-    /// Reads config.json. Anything that would change the results and that DotProof doesn't do is refused, never ignored:
-    /// another model type or activation, biases, scaled rotary frequencies, sliding-window attention, quantized weights.
+    /// Reads config.json. What Hugging Face's Llama and Qwen3 classes can do and DotProof can't is refused, never ignored:
+    /// another model type or activation, biases, scaled or partial rotary embeddings, sliding-window attention, quantized weights.
     /// The model type and the sizes are required, except that a Llama may leave out num_key_value_heads and head_dim. Other fields left out take the defaults Hugging
-    /// Face's classes have, but without eos_token_id there are no stop tokens. Fields that don't affect the results are ignored.
+    /// Face's classes have, but without eos_token_id there are no stop tokens. Fields that aren't checked here are ignored, whatever they say.
     /// </summary>
     /// <param name="activationBits">
     /// How finely DotProof rounds activations (<see cref="ModelSettings.ActivationBits"/>), which is its own choice and not in
@@ -41,6 +41,9 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
         foreach (string flag in new[] { "attention_bias", "mlp_bias", "rope_interleaved" })
             if (Flag(f, flag)) throw new InvalidDataException($"config: {flag} is not supported.");
         if (qwen3) CheckFullAttention(f);
+        // Neither model type has this field, but other models use it to rotate only part of each head.
+        if (f.TryGetValue("partial_rotary_factor", out JsonElement part) && !(part.ValueKind == JsonValueKind.Number && part.TryGetDouble(out double factor) && factor == 1))
+            throw new InvalidDataException($"config: partial_rotary_factor is {Raw(f, "partial_rotary_factor")}; only 1 is supported.");
         if (f.ContainsKey("quantization_config")) throw new InvalidDataException("config: quantized checkpoints are not supported; use the float weights.");
 
         int dim = Int(f, "hidden_size"), heads = Int(f, "num_attention_heads");

@@ -47,12 +47,23 @@ Each input row is rounded on its own, so batching rows never changes a result.
 
 | Operation | Method | Max error vs double |
 | --- | --- | --- |
-| `RmsNorm.Apply` | exact 128-bit sum of squares, exact integer square root, one 32-bit reciprocal per vector | 0.5 Q16.16 steps |
+| `RmsNorm.Apply` | exact 128-bit sum of squares, exact integer square root, one 32-bit reciprocal per vector | 0.5 Q16.16 steps for ordinary vectors; [more for sparse ones](#rmsnorm-of-sparse-vectors) |
 | `Softmax.Apply` | subtract the max, e^x from a 256-entry table of 2^(j/256) plus a cubic, divide by the sum | 0.52 Q2.30 steps |
 | `Silu.Apply` | x · 1/(1 + e^-x) with the same e^x | 0.5 Q16.16 steps |
 | `Rope.Apply` | angle = position × frequency modulo 2^64 turns, cos and sin from a 1024-entry Q40 table plus a Taylor step | 0.5 Q16.16 steps |
 
 `RopeTable` holds the frequencies base^(-2i/d) for one head size and base. It supports two pair layouts: `Interleaved`, as in the original Llama code, and `Half`, as in Hugging Face models. The lookup tables are built at startup with integer arithmetic, so they are the same on every machine.
+
+### RMSNorm of sparse vectors
+
+The root mean square is rounded down to a multiple of 2^-32. If it is small next to the output, that adds up to \|y\| · 2^-32 / rms to the error. This takes a vector whose size is nearly all in one or a few small values, or large gains:
+
+| Vector | Error in Q16.16 steps |
+| --- | --- |
+| one value of 0.017 among 1,024, gain 10, ε = 1e-6 | 2.4 |
+| one value of 2^-16 among 576, ε = 0 | 384, on an output of 24 |
+
+It affects accuracy only. The result is still the same on every machine.
 
 ## Activation rounding
 

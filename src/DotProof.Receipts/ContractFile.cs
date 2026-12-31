@@ -29,7 +29,7 @@ public static class ContractFile
     public static PlanContract Read(string json)
     {
         ContractDto dto = ReceiptFile.Parse(json, ContractJson.Default.ContractDto, "Not a contract", "Empty contract.");
-        if (dto.Format != ContractFormat.Format) throw new InvalidDataException($"Unknown contract format {dto.Format ?? "(none)"}.");
+        if (dto.Format != ContractFormat.Format) throw new InvalidDataException($"Unknown contract format {ReceiptFile.Short(dto.Format) ?? "(none)"}.");
         PolicyDto pd = Need(dto.Policy, "policy");
         var contract = new PlanContract(Name(dto.Name, "name"),
             new ContractPolicy(Need(pd.MaxCostMicroUsd, "max_cost_microusd"), ParseSensitivity(pd.MaxSent, "max_sent"), ParseEffects(pd.AllowedEffects, "allowed_effects")),
@@ -64,7 +64,7 @@ public static class ContractFile
     public static SealedContractRun ReadRun(string json)
     {
         ContractRunDto dto = ReceiptFile.Parse(json, ContractJson.Default.ContractRunDto, "Not a contract run", "Empty contract run.");
-        if (dto.Format != ContractRunFormat.Format) throw new InvalidDataException($"Unknown contract-run format {dto.Format ?? "(none)"}.");
+        if (dto.Format != ContractRunFormat.Format) throw new InvalidDataException($"Unknown contract-run format {ReceiptFile.Short(dto.Format) ?? "(none)"}.");
         var run = new ContractRun(ReceiptFile.Digest(Need(dto.ContractSha256, "contract_sha256"), "contract_sha256"),
             [.. Items(dto.InputSha256, "input_sha256").Select(h => ReceiptFile.Digest(h, "input_sha256"))],
             [.. Items(dto.Calls, "calls").Select(c => new ContractCall(Name(c.Step, "call's step"), ReceiptFile.Digest(Need(c.OutputSha256, "output_sha256"), "output_sha256"),
