@@ -101,6 +101,10 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 | [Accuracy and speed](docs/performance.md) | measurements with SmolLM2-135M |
 | [Development](docs/development.md) | building, testing, WebAssembly and packaging |
 
+## Security
+
+Please report vulnerabilities privately. The [security policy](SECURITY.md) explains how.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
