@@ -186,7 +186,7 @@ dotproof stamp story.receipt.json
 dotproof upgrade story.receipt.json.ots
 ```
 
-`--calendars URL,URL` names the calendars to use. These are the only two commands that use the network.
+`--calendars URL,URL` names calendars. `stamp` uses them instead of the public ones. `upgrade` asks them as well as the public ones, but only if the timestamp waits for them. These are the only two commands that use the network.
 
 `upgrade` sends each request once and at most 32 for each file, because a file from someone else can name any number of them. A timestamp made by `stamp` needs four. Calendars named with `--calendars` count towards the 32 and are asked first. `upgrade` says how many requests it skipped.
 
