@@ -48,7 +48,7 @@ internal sealed partial class Commands
                 return 0;
             }
             // Help in the middle of a real command would end it with exit code 0 and nothing done.
-            if (args[^1] is "--help" or "-h" && args[^2] != "--prompt") throw new ArgumentException($"{args[^1]} takes no other arguments.");
+            if (args[^1] is "--help" or "-h" && !CommandLine.IsFreeText(args[^2])) throw new ArgumentException($"{args[^1]} takes no other arguments.");
             return command.Run(new Commands(CommandLine.Parse(command.Name, args[1..], command.Spec), output));
         }
         catch (CheckFailedException e)

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DotProof.Model;
 using DotProof.Model.Conformance;
@@ -352,6 +354,119 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Fails(1, "none of the timestamps is for this file", $"verify {Trust} --replay none {stamps} @file.receipt.json");
     }
 
+    private const string Vectors = "--model @q.safetensors --config @q-config.json --tokenizer @q-tokenizer.json";
+
+    // A model shaped like Qwen3-Embedding: its tokenizer ends every text with token 0.
+    private (QuantizedModel Model, HuggingFaceTokenizer Tokenizer) VectorModel()
+    {
+        JsonNode tokenizer = JsonNode.Parse(File.ReadAllText(_w.In("tokenizer.json")))!;
+        tokenizer["post_processor"] = JsonNode.Parse("""
+            {"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],
+             "pair":[],"special_tokens":{"<|endoftext|>":{"id":"<|endoftext|>","ids":[0],"tokens":["<|endoftext|>"]}}}
+            """);
+        File.WriteAllText(_w.In("q-tokenizer.json"), tokenizer.ToJsonString());
+        File.WriteAllText(_w.In("q-config.json"), SyntheticQwen3.Config);
+        File.WriteAllBytes(_w.In("q.safetensors"), SyntheticQwen3.ModelFile());
+        return (SyntheticQwen3.Model, HuggingFaceTokenizer.Parse(File.ReadAllBytes(_w.In("q-tokenizer.json")), 512));
+    }
+
+    private List<(string Id, int Tokens, int[] Vector)> ReadVectors(string name) => [.. File.ReadLines(_w.In(name)).Select(line =>
+    {
+        using JsonDocument doc = JsonDocument.Parse(line);
+        JsonElement r = doc.RootElement;
+        return (r.GetProperty("id").GetString()!, r.GetProperty("tokens").GetInt32(), r.GetProperty("vector").EnumerateArray().Select(v => v.GetInt32()).ToArray());
+    })];
+
+    [Fact]
+    public void Embed_writes_the_librarys_vectors_in_order()
+    {
+        (QuantizedModel model, HuggingFaceTokenizer tokenizer) = VectorModel();
+        (string Id, string Text)[] texts = [("short", "word"), ("\u00e9 \"1\"", "a longer text\nwith two lines"), ("empty", ""), ("4", "one more"), ("5", "and the last")];
+        // With a byte order mark, Windows line ends, an empty line and a field that means nothing here.
+        File.WriteAllText(_w.In("t.jsonl"), "\uFEFF" + string.Join("\r\n\r\n", texts.Select(t => JsonSerializer.Serialize(new { id = t.Id, title = 3, text = t.Text }))));
+        string report = _w.Ok($"embed {Vectors} --texts @t.jsonl --out @v1.jsonl");
+        Assert.DoesNotContain("Warning", report);
+        Assert.Contains(SyntheticQwen3.QuantizedSha256, report);
+        byte[] file = File.ReadAllBytes(_w.In("v1.jsonl"));
+        Assert.Contains($"5 vector(s) of 64 numbers, SHA-256 {Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file))}", report);
+
+        var embedder = new Embedder(model, 80);
+        var vectors = ReadVectors("v1.jsonl");
+        Assert.Equal(texts.Select(t => t.Id), vectors.Select(v => v.Id));
+        foreach ((var text, var v) in texts.Zip(vectors))
+        {
+            int[] tokens = tokenizer.Encode(text.Text);
+            Assert.Equal(tokens.Length, v.Tokens);
+            Assert.Equal(embedder.Embed(tokens), v.Vector);
+        }
+
+        foreach (string how in new[] { "--threads 2", "--threads 12", "--path Scalar" })
+        {
+            _w.Ok($"embed {Vectors} --texts @t.jsonl {how} --force --out @v2.jsonl");
+            Assert.Equal(file, File.ReadAllBytes(_w.In("v2.jsonl")));
+        }
+        _w.Ok($"embed {Vectors} --text word --threads 3 --out @v3.jsonl");
+        (string id, _, int[] vector) = Assert.Single(ReadVectors("v3.jsonl"));
+        Assert.Equal("text", id);
+        Assert.Equal(vectors[0].Vector, vector);
+        _w.Ok($"embed {Vectors} --text word --activations 8 --out @v4.jsonl");
+        Assert.NotEqual(vector, ReadVectors("v4.jsonl")[0].Vector);
+    }
+
+    [Fact]
+    public void Embed_cuts_a_long_text_only_when_told_and_keeps_its_end_token()
+    {
+        (QuantizedModel model, HuggingFaceTokenizer tokenizer) = VectorModel();
+        string text = string.Concat(Enumerable.Repeat("7", 200)); // a digit is always a token of its own
+        int[] tokens = tokenizer.Encode(text);
+        Assert.Equal(201, tokens.Length);
+        Fails(2, "Text text has 201 tokens; this model takes at most 80.", $"embed {Vectors} --text {text} --out @long.jsonl");
+        Fails(2, "--max-tokens is at most 80", $"embed {Vectors} --text {text} --max-tokens 81 --out @long.jsonl");
+        Fails(2, "--max-tokens must be more than 1", $"embed {Vectors} --text {text} --max-tokens 1 --out @long.jsonl");
+        Assert.False(File.Exists(_w.In("long.jsonl")));
+        Assert.Contains("1 text(s) cut to 10", _w.Ok($"embed {Vectors} --text {text} --max-tokens 10 --out @long.jsonl"));
+        (_, int count, int[] vector) = Assert.Single(ReadVectors("long.jsonl"));
+        Assert.Equal(10, count);
+        Assert.Equal(new Embedder(model, 10).Embed([.. tokens[..9], 0]), vector);
+    }
+
+    [Fact]
+    public void Embed_warns_when_the_tokenizer_ends_texts_with_nothing()
+    {
+        Assert.Contains("Warning: this tokenizer adds no token", _w.Ok("embed --synthetic --text --help --out @plain.jsonl"));
+        const string model = "--model @model.safetensors --config @config.json --tokenizer @tokenizer.json";
+        File.WriteAllText(_w.In("nothing.jsonl"), "{\"id\":\"n\",\"text\":\"\"}");
+        Fails(2, "Text n is empty", $"embed {model} --texts @nothing.jsonl --out @x.json");
+    }
+
+    [Theory]
+    [InlineData("{\"id\":\"a\",\"text\":\"b\"}\n{\"id\":\"a\",\"text\":\"c\"}", "line 2: id a is used twice")]
+    [InlineData("\n{\"id\":1,\"text\":\"b\"}", "line 2: it must be a JSON object")]
+    [InlineData("{\"id\":\"a\"}", "\"text\" is missing")]
+    [InlineData("[]", "line 1: it must be a JSON object")]
+    [InlineData("{\"id\":\"a\",", "line 1: this is not a JSON object")]
+    [InlineData("{\"id\":\"a\",\"text\":\"b\",\"text\":\"c\"}", "line 1: this is not a JSON object")]
+    [InlineData("{\"id\":\"a\",\"text\":\"\\ud800\"}", "line 1: a string isn't valid Unicode")]
+    [InlineData("{\"id\":\"a\",\"text\":\"\u00ff\"}", "line 1: a string isn't valid Unicode")] // written as Latin-1, so not as UTF-8
+    [InlineData("\n \n", "has no texts")]
+    public void Embed_refuses_a_broken_file_of_texts(string content, string message)
+    {
+        string name = Path.GetRandomFileName();
+        File.WriteAllText(_w.In(name), content, System.Text.Encoding.Latin1);
+        Fails(2, message, $"embed --synthetic --texts @{name} --out @x.json");
+        Assert.False(File.Exists(_w.In("x.json")));
+    }
+
+    [Fact]
+    public void Embed_overwrites_a_file_only_with_force()
+    {
+        File.WriteAllText(_w.In("old.jsonl"), "old");
+        Fails(2, "already exists; add --force", "embed --synthetic --text Hi --out @old.jsonl");
+        Assert.Equal("old", File.ReadAllText(_w.In("old.jsonl")));
+        _w.Ok("embed --synthetic --text Hi --out @old.jsonl --force");
+        Assert.Single(ReadVectors("old.jsonl"));
+    }
+
     /// <summary>Each command that writes a file, without the file.</summary>
     public static TheoryData<string> Writers => new(
         "rotate --old-key @keys/signing-key.json --new-key @other/signing-key.json --out ",
@@ -499,6 +614,13 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     [InlineData("--tokenizer is required", "tiles --out @t2 --model @model.safetensors --config @config.json")]
     [InlineData("--activations is 8 or 16", "tiles --out @t2 --synthetic --activations 4")]
     [InlineData("--force needs --manifest", "tiles --out @t2 --synthetic --force")]
+    [InlineData("No model is given. Choose one with --model or --synthetic.", "embed --text Hi --out @x.json")]
+    [InlineData("--config is required", "embed --model @model.bin --tokenizer @tok.bin --text Hi --out @x.json")]
+    [InlineData("--tokenizer needs --model", "embed --synthetic --tokenizer @tok.bin --text Hi --out @x.json")]
+    [InlineData("A text is needed", "embed --synthetic --out @x.json")]
+    [InlineData("--texts and --text can't be used together", "embed --synthetic --text Hi --texts @t.jsonl --out @x.json")]
+    [InlineData("--max-tokens is from 1", "embed --synthetic --text Hi --max-tokens 0 --out @x.json")]
+    [InlineData("Unknown option --manifest for embed", "embed --text Hi --out @x.json " + Tiles)]
     [InlineData("Unknown option --force for keygen", "keygen --out @keys --force")]
     [InlineData("Unknown option --force for stamp", "stamp --force @file.receipt.json")]
     [InlineData("Unknown option --force for upgrade", "upgrade --force @file.receipt.json")]

@@ -174,6 +174,9 @@ public sealed class HuggingFaceTokenizer
         return [.. ids];
     }
 
+    /// <summary>What the file adds after a text, such as the token that Qwen3-Embedding reads its vector from; usually nothing.</summary>
+    public IReadOnlyList<int> EndTokens => _after.AsReadOnly();
+
     /// <summary>The bytes a token stands for. They can be part of a UTF-8 character, and an id the file doesn't define has none.</summary>
     public ReadOnlySpan<byte> TokenBytes(int token) => _pieces.GetValueOrDefault(token);
 

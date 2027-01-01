@@ -12,6 +12,7 @@ DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so x64, 
 - **Signed receipts.** Each receipt carries both an ML-DSA-65 (post-quantum) and an Ed25519 signature, and both must be valid.
 - **Replay verification.** Recompute a whole run, a few chosen steps, or check the signatures alone.
 - **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
+- **Exact vectors for search.** Turn texts into vectors that anyone can recompute, bit for bit.
 - **Contracts for tool calls.** Plan an agent's tool calls in F#, and check what they can cost and send before anything runs.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 
@@ -74,6 +75,7 @@ To use DotProof from C#, see the [library example](src/DotProof/README.md#record
 | [stories260K](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) | `stories260K.bin` and `tok512.bin` | 260K parameters; used in the examples |
 | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | `model.safetensors`, `config.json` and `tokenizer.json` | 135M parameters, general purpose |
 | [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | `model.safetensors`, `config.json` and `tokenizer.json` | 0.6B parameters, chat |
+| [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | `model.safetensors`, `config.json` and `tokenizer.json` | 0.6B parameters, vectors for search with [`dotproof embed`](docs/command-line.md#embed) |
 | Other llama2.c models | a legacy (version 0) float32 checkpoint and its tokenizer | |
 | Other Hugging Face Llama models | `.safetensors` weights in one or several files, `config.json` and `tokenizer.json` | the tokenizer must be [a supported kind](docs/models.md#hugging-face-tokenizers), such as Llama 2's or Llama 3's |
 

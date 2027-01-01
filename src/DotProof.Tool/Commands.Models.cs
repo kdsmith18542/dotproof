@@ -27,11 +27,12 @@ internal sealed partial class Commands
 
     /// <summary>A tokenizer of either kind.</summary>
     /// <param name="Decode">Text of some tokens, given the token before them.</param>
-    private sealed record TextCodec(Func<string, int[]> Encode, Func<int, IEnumerable<int>, string> Decode)
+    /// <param name="EndTokens">How many tokens Encode adds after a text.</param>
+    private sealed record TextCodec(Func<string, int[]> Encode, Func<int, IEnumerable<int>, string> Decode, int EndTokens = 0)
     {
         public static TextCodec Of(Tokenizer t) => new(t.Encode, (previous, tokens) => t.Decode(previous, tokens.Where(x => x != Tokenizer.Bos)));
 
-        public static TextCodec Of(HuggingFaceTokenizer t) => new(text => t.Encode(text), (_, tokens) => t.Decode(tokens, atStart: false));
+        public static TextCodec Of(HuggingFaceTokenizer t) => new(text => t.Encode(text), (_, tokens) => t.Decode(tokens, atStart: false), t.EndTokens.Count);
 
         /// <summary>
         /// Reads a llama2.c tokenizer or a tokenizer.json, whichever the file is. A llama2.c file starts with its longest token's

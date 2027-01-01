@@ -49,6 +49,7 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Llama and Qwen3
 | `keygen` | creates a signing key and its public key |
 | `record` | runs a model and writes a signed receipt |
 | `verify` | checks receipts by running the model again |
+| `embed` | turns texts into vectors for search, the same on every machine |
 | `rotate`, `revoke` | hand trust from one key to another, or withdraw it |
 | `link` | states that one receipt follows another |
 | `stamp`, `upgrade` | timestamp a file with OpenTimestamps |
@@ -58,7 +59,7 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Llama and Qwen3
 
 `dotproof COMMAND --help` lists a command's options. The [command-line reference](https://github.com/kdsmith18542/dotproof/blob/main/docs/command-line.md) has more examples.
 
-`record`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing receipt, manifest or other output file unless you add `--force`.
+`record`, `embed`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing receipt, manifest or other output file unless you add `--force`.
 
 The exit code is 0 for success, 1 if a check failed, a run doesn't fit its budget or a timestamp isn't finished, and 2 if the command couldn't run.
 

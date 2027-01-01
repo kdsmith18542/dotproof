@@ -41,7 +41,7 @@ internal sealed partial class Commands
                 // Read the new proof back before it replaces the old one.
                 byte[] bytes = proof.ToArray();
                 OtsProof.Parse(bytes);
-                Replace(file, bytes);
+                Replace(file, to => to.Write(bytes));
             }
             IEnumerable<uint> heights = proof.Root.Attestations().Where(a => a.Attestation.BitcoinHeight is not null).Select(a => a.Attestation.BitcoinHeight!.Value).Distinct().Order();
             _out.WriteLine($"  Finished: Bitcoin block {string.Join(" or ", heights)}. To check it, verify needs that block's header (--blocks).");

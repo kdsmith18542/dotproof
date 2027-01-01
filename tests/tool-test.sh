@@ -96,6 +96,15 @@ if [ -n "${CI:-}" ] && [ "$(cat /proc/sys/fs/protected_symlinks 2> /dev/null)" =
   if ! grep -qx precious mine.json; then echo "FAIL: --force followed another user's link."; exit 1; fi
 fi
 
+# Vectors: a file of texts and a single text, the same whatever the thread count.
+printf '{"id":"a","text":"Once upon a time"}\n{"id":"b","text":"There was a dog"}\n' > texts.jsonl
+expect 0 "2 vector(s) of" embed --synthetic --texts texts.jsonl --out vectors.jsonl
+expect 0 "2 vector(s) of" embed --synthetic --texts texts.jsonl --threads 2 --path Scalar --out again.jsonl
+cmp vectors.jsonl again.jsonl
+expect 0 "1 vector(s) of" embed --synthetic --text "Once upon a time" --out query.jsonl
+if [ "$(head -n 1 vectors.jsonl | sed 's/"id":"a"/"id":"text"/')" != "$(cat query.jsonl)" ]; then echo "FAIL: --text gives another vector than --texts."; exit 1; fi
+expect 2 "vectors.jsonl already exists" embed --synthetic --texts texts.jsonl --out vectors.jsonl
+
 # Options that don't fit together.
 expect 2 "No model is given" verify --trust keys/public-key.json synthetic.receipt.json
 expect 2 "--memory needs --manifest" verify --trust keys/public-key.json --synthetic --memory 1g synthetic.receipt.json

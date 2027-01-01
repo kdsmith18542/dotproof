@@ -20,22 +20,32 @@ internal sealed partial class Commands
     private void WriteOutput(string file, string text)
     {
         byte[] content = Encoding.UTF8.GetBytes(text);
-        if (_options.Has("--force")) Replace(file, content);
-        else WriteNew(file, content);
+        WriteOutput(file, to => to.Write(content));
+    }
+
+    private void WriteOutput(string file, Action<Stream> write)
+    {
+        if (_options.Has("--force")) Replace(file, write);
+        else WriteNew(file, write);
     }
 
     // Writes a file that may be there already. A symbolic link stays, and the file it leads to is replaced.
-    private static void Replace(string file, byte[] content)
+    private static void Replace(string file, Action<Stream> write)
     {
         string target = FollowLinks(file);
         // An empty file has no contents to lose, and devices such as /dev/null, which must not be replaced, count as empty too.
-        if (new FileInfo(target) is not { Exists: true, Length: > 0 }) { File.WriteAllBytes(target, content); return; }
+        if (new FileInfo(target) is not { Exists: true, Length: > 0 })
+        {
+            using var to = new FileStream(target, FileMode.Create, FileAccess.Write);
+            write(to);
+            return;
+        }
 
         // Write the new file beside the old one and replace that in one step, so a failure leaves the old one as it was.
         // Its name can't be guessed and it must be new, so nobody can have put a link there that leads elsewhere.
         using (new FileStream(target, FileMode.Open, FileAccess.Write)) { } // replacing would ignore that a file is read-only
         string part = $"{target}.{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4))}.part";
-        WriteNew(part, content);
+        WriteNew(part, write);
         try
         {
             if (!OperatingSystem.IsWindows() && !OperatingSystem.IsBrowser()) File.SetUnixFileMode(part, File.GetUnixFileMode(target));
@@ -74,14 +84,14 @@ internal sealed partial class Commands
     }
 
     // Writes a file that must not be there yet, and leaves nothing behind if that fails.
-    private static void WriteNew(string file, byte[] content)
+    private static void WriteNew(string file, Action<Stream> write)
     {
         FileStream stream;
         try { stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write); }
         catch (IOException) when (File.Exists(file)) { throw Exists(file); } // it appeared since Output looked
         try
         {
-            using (stream) stream.Write(content);
+            using (stream) write(stream);
         }
         catch
         {

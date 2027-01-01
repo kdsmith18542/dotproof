@@ -278,6 +278,7 @@ public class HuggingFaceTokenizerTests
         HuggingFaceTokenizer tok = Changed(r => r["post_processor"]!["single"]!.AsArray().Add(JsonNode.Parse("{\"SpecialToken\":{\"id\":\"<s>\",\"type_id\":0}}")), kind: "block");
         Assert.Equal([1, .. tok.Encode("hi", addSpecial: false), 1], tok.Encode("hi"));
         Assert.Equal([1, 1], tok.Encode(""));
+        Assert.Equal([1], tok.EndTokens);
         Assert.Empty(tok.Encode("", addSpecial: false));
     }
 
