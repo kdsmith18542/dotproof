@@ -41,7 +41,7 @@ public sealed class ReleaseTests : IDisposable
     private static byte[] Package(string id) => Zip(FilesOf(id));
 
     // What nuget.org does to a package: one more stored file after the others, and its entry at the end of the directory.
-    private static byte[] Sign(byte[] package, string name = NuGetPackage.SignatureFile)
+    private static byte[] Sign(byte[] package, string name = NuGetPackage.SignatureFile, byte[]? comment = null, byte[]? extra = null, byte[]? localExtra = null)
     {
         byte[] content = Encoding.ASCII.GetBytes("a PKCS #7 signature"), path = Encoding.ASCII.GetBytes(name), end = package[^22..];
         int start = (int)BinaryPrimitives.ReadUInt32LittleEndian(end.AsSpan(16)), size = (int)BinaryPrimitives.ReadUInt32LittleEndian(end.AsSpan(12));
@@ -52,10 +52,15 @@ public sealed class ReleaseTests : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(common.AsSpan(14), content.Length);
         BinaryPrimitives.WriteInt32LittleEndian(common.AsSpan(18), content.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(common.AsSpan(22), (ushort)path.Length);
-        byte[] local = [0x50, 0x4b, 3, 4, .. common, .. path, .. content];
+        (comment, extra, localExtra) = (comment ?? [], extra ?? [], localExtra ?? []);
+        byte[] localCommon = [.. common];
+        BinaryPrimitives.WriteUInt16LittleEndian(localCommon.AsSpan(24), (ushort)localExtra.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(common.AsSpan(24), (ushort)extra.Length);
+        byte[] local = [0x50, 0x4b, 3, 4, .. localCommon, .. path, .. localExtra, .. content];
         byte[] place = new byte[14];
+        BinaryPrimitives.WriteUInt16LittleEndian(place, (ushort)comment.Length);
         BinaryPrimitives.WriteInt32LittleEndian(place.AsSpan(10), start);
-        byte[] entry = [0x50, 0x4b, 1, 2, 20, 0, .. common, .. place, .. path];
+        byte[] entry = [0x50, 0x4b, 1, 2, 20, 0, .. common, .. place, .. path, .. extra, .. comment];
         BinaryPrimitives.WriteUInt16LittleEndian(end.AsSpan(8), (ushort)(count + 1));
         BinaryPrimitives.WriteUInt16LittleEndian(end.AsSpan(10), (ushort)(count + 1));
         BinaryPrimitives.WriteInt32LittleEndian(end.AsSpan(12), size + entry.Length);
@@ -144,8 +149,8 @@ public sealed class ReleaseTests : IDisposable
     {
         SealedRelease release = Seal("A");
         byte[] built = Package("A"), signed = Sign(built);
-        Fails("read", "isn't where NuGet puts it", Check(release, Zip([(NuGetPackage.SignatureFile, "x"), .. FilesOf("A")])));
-        Fails("read", "isn't where NuGet puts it", Check(release, Sign(signed)));
+        Fails("read", "isn't where or how NuGet puts it", Check(release, Zip([(NuGetPackage.SignatureFile, "x"), .. FilesOf("A")])));
+        Fails("read", "isn't where or how NuGet puts it", Check(release, Sign(signed)));
         Fails("read", "can't be part of a release", Check(release, Sign(built, ".SIGNATURE.p7s")));
         Fails("files", "other.p7s was added", Check(release, Sign(built, "other.p7s")));
         // Bytes that no entry covers, between the last file and the signature.
@@ -153,6 +158,48 @@ public sealed class ReleaseTests : IDisposable
         byte[] padded = [.. built[..start], 1, 2, 3, .. built[start..]];
         BinaryPrimitives.WriteInt32LittleEndian(padded.AsSpan(padded.Length - 6), start + 3);
         Fails("package hash", "byte for byte", Check(release, Sign(padded)));
+    }
+
+    // Python's zipfile looks for a ZIP64 locator right before the end record, and then reads the directory it leads to. With room
+    // for one in the signature's entry, a package could pass here and be another one there.
+    [Fact]
+    public void A_signature_entry_has_no_room_for_a_second_directory()
+    {
+        SealedRelease release = Seal("A");
+        byte[] built = Package("A"), zip64 = new byte[76];
+        "PK\u0006\u0006"u8.CopyTo(zip64);
+        "PK\u0006\u0007"u8.CopyTo(zip64.AsSpan(56));
+        const string refused = "isn't where or how NuGet puts it";
+        Fails("read", refused, Check(release, Sign(built, comment: zip64)));
+        Fails("read", refused, Check(release, Sign(built, comment: [0])));
+        Fails("read", refused, Check(release, Sign(built, extra: zip64)));
+        Fails("read", refused, Check(release, Sign(built, localExtra: zip64)));
+        Fails("read", refused, Check(release, Sign(built, extra: zip64, localExtra: zip64)));
+
+        // The file's own header must say what its entry says.
+        byte[] signed = Sign(built);
+        int header = (int)BinaryPrimitives.ReadUInt32LittleEndian(built.AsSpan(built.Length - 6));
+        for (int i = header; i < header + 30 + NuGetPackage.SignatureFile.Length; i++)
+        {
+            byte[] bad = [.. signed];
+            bad[i] ^= 0x21;
+            Assert.False(Check(release, bad).Passed, $"byte {i - header} of the header");
+        }
+    }
+
+    [Theory]
+    [InlineData("1.0.0+build5", true)]
+    [InlineData("1.0.0-rc.1+0123456789abcdef0123456789abcdef01234567", true)]
+    [InlineData("1.0.0+", false)]
+    [InlineData("1.0.0+a+b", false)]
+    [InlineData("1.0.0+a..b", false)]
+    public void A_version_can_have_build_metadata(string version, bool valid)
+    {
+        byte[] package = Zip(("A.nuspec", Nuspec("A", version)));
+        if (!valid) { Assert.Contains("version is not valid", Assert.Throws<InvalidDataException>(() => NuGetPackage.Read(package)).Message); return; }
+        SealedRelease release = ReleaseFile.Read(ReleaseFile.Write(Key.Seal(ReleaseStatement.Of([NuGetPackage.Read(package)]))));
+        Assert.Equal(version, release.Release.Version);
+        Assert.True(Check(release, Sign(package)).Passed);
     }
 
     [Fact]

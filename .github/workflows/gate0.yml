@@ -357,7 +357,10 @@ jobs:
           # The workflow_dispatch event, which hands the seal to release.yml, takes 65,535 characters.
           if [ "$(wc -c < seal/release.json)" -gt 60000 ]; then echo "::error::The seal is too large for release.yml's input."; exit 1; fi
           cp artifacts/packages/DotProof.Tool.*.nupkg seal/changed.nupkg
-          printf 'X' | dd of=seal/changed.nupkg bs=1 seek=5000 conv=notrunc 2> /dev/null
+          # One bit of a byte, so the package always changes.
+          byte=$(od -An -tu1 -j5000 -N1 seal/changed.nupkg)
+          printf "\\x$(printf '%02x' $((byte ^ 1)))" | dd of=seal/changed.nupkg bs=1 seek=5000 conv=notrunc 2> /dev/null
+          if cmp -s artifacts/packages/DotProof.Tool.*.nupkg seal/changed.nupkg; then echo "::error::The test didn't change the package."; exit 1; fi
           code=0
           "${check[@]}" seal/changed.nupkg || code=$?
           if [ "$code" -ne 1 ]; then echo "::error::A changed package gave exit code $code, not 1."; exit 1; fi

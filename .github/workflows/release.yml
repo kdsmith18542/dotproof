@@ -37,6 +37,7 @@ jobs:
     outputs:
       run: ${{ steps.ci.outputs.run }}
       sealed: ${{ steps.seal.outputs.sealed }}
+      sha256: ${{ steps.packages.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Find the CI run that tested this commit
@@ -55,6 +56,7 @@ jobs:
           run-id: ${{ steps.ci.outputs.run }}
           github-token: ${{ github.token }}
       - name: Check the version, the packages and the release notes
+        id: packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -80,6 +82,12 @@ jobs:
           ! grep -qxF "refs/tags/v$VERSION" <<< "$refs" || fail "The tag v$VERSION already exists."
           awk -v h="## $VERSION" '/^## /{on = ($0 == h); next} on' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || fail "CHANGELOG.md has no section for $VERSION."
+          # The publish job downloads the packages again, and publishes them only if they are still these.
+          {
+            echo 'sha256<<END'
+            (cd packages && sha256sum *.nupkg)
+            echo END
+          } >> "$GITHUB_OUTPUT"
           {
             echo "## DotProof $VERSION"
             echo
@@ -94,7 +102,8 @@ jobs:
         if: inputs.seal != ''
         with:
           dotnet-version: 11.0.x
-      # The seal is made on the maintainer's computer, so no signing key is stored here.
+      # The seal is made on the maintainer's computer, so no signing key is stored here. The check runs from this commit's source:
+      # the dotproof in the packages can't vouch for itself.
       - name: Check the seal
         id: seal
         env:
@@ -112,8 +121,8 @@ jobs:
           [ -f "$key" ] || fail "A seal was given, but the repository has no $key to check it with."
           file="DotProof.$VERSION.release.json"
           printf '%s\n' "$SEAL" > "$file"
-          dotnet tool install DotProof.Tool --version "$VERSION" --source packages --tool-path "$RUNNER_TEMP/tool"
-          if ! "$RUNNER_TEMP/tool/dotproof" verify-release --trust "$key" --seal "$file" --version "$VERSION" --commit "$GITHUB_SHA" --all packages/*.nupkg > seal.txt; then
+          dotnet build -c Release tools/DotProof.Gate3
+          if ! dotnet run -c Release --no-build --project tools/DotProof.Gate3 -- verify-release --trust "$key" --seal "$file" --version "$VERSION" --commit "$GITHUB_SHA" --all packages/*.nupkg > seal.txt; then
             cat seal.txt
             fail "The seal doesn't match the packages."
           fi
@@ -160,6 +169,15 @@ jobs:
           path: packages
           run-id: ${{ needs.check.outputs.run }}
           github-token: ${{ github.token }}
+      # If CI ran again for this commit since the check, these are other files.
+      - name: Check that these are the packages that were checked
+        env:
+          SHA256: ${{ needs.check.outputs.sha256 }}
+        run: |
+          if ! (cd packages && sha256sum --check --strict <<< "$SHA256"); then
+            echo "::error::The packages aren't the ones that were checked, so nothing was published. Start a new release run."
+            exit 1
+          fi
       # Gives a key that works for an hour.
       - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         id: login

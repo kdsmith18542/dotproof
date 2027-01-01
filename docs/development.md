@@ -204,7 +204,7 @@ dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
 
 ## Releases
 
-`.github/workflows/release.yml` publishes the three packages to NuGet. It only starts by hand. It takes the package files that CI built and tested for the newest commit on `main`, so what is published is exactly what was tested.
+`.github/workflows/release.yml` publishes the three packages to NuGet. It only starts by hand. It takes the package files that CI built and tested for the newest commit on `main`, so what is published is exactly what was tested. Before it publishes, it compares the files' SHA-256 with those it checked, and it checks a seal with `dotproof` built from source, not with the one in the packages.
 
 1. In a pull request, set the version in `Directory.Build.props` and add a section for it to `CHANGELOG.md`. Its heading must be the version alone.
 2. After merging, wait until CI passes on `main`. The commands below take the version from a variable:

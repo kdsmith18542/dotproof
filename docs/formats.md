@@ -107,9 +107,10 @@ These use the encoding under [Record hashes](#record-hashes). Types are numbered
 
 A release's hash uses the encoding under [Record hashes](#record-hashes), with the tag `dotproof/release/1/body`. Its contents are the version, the commit, and the packages (id, size, SHA-256, files). A file is its path, size and SHA-256. Sizes are 64-bit.
 
-- A package's size and SHA-256 are those of the `.nupkg` file without NuGet's `.signature.p7s`. Without it means: the signature's data, at the end of the archive's files, and its entry, at the end of the directory, are taken out, and the end record gets the directory's new position, size and number of entries. That gives the file as it was before it was signed.
+- A package's size and SHA-256 are those of the `.nupkg` file without NuGet's `.signature.p7s`. Without it means: the signature's data, at the end of the archive's files, and its entry, at the end of the directory, are taken out, and the end record gets the directory's new position, size and number of entries. That gives the file as it was before it was signed. The signature is refused if its entry or its header has a comment or an extra field, or if the two disagree.
 - Files are listed with their uncompressed size and contents. Every file in the archive is listed.
 - Packages are in ascending order of their ids and files in ascending order of their paths, both compared as ASCII. Two that differ only in case are refused.
+- A version is the one in the package's `.nuspec`, up to 128 characters, with its build metadata if it has any, such as `1.0.0+build5`.
 - A commit is 40 or 64 lowercase hex digits. Paths are relative, up to 1024 printable ASCII characters, with `/` between folders.
 - A release has at most 256 packages, and a package at most 10,000 files.
 

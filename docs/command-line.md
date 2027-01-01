@@ -293,7 +293,7 @@ dotproof verify-release --trust release-public-key.json --seal Example.1.0.0.rel
 | --- | --- |
 | `--trust FILE` | the public key of the release's signer |
 | `--seal FILE` | the release seal |
-| `--version V` | fail unless the release is this version |
+| `--version V` | fail unless the release is this version, with its build metadata if it has any |
 | `--commit HASH` | fail unless the release is from this commit, given as the full hash |
 | `--all` | fail unless every package of the release is given |
 
