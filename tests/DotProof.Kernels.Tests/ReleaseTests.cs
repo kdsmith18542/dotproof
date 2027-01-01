@@ -48,6 +48,7 @@ public sealed class ReleaseTests : IDisposable
         ushort count = BinaryPrimitives.ReadUInt16LittleEndian(end.AsSpan(8));
         byte[] common = new byte[26]; // from the version needed to the length of the extra field
         common[0] = 20;
+        BinaryPrimitives.WriteUInt32LittleEndian(common.AsSpan(10), Crc32(content));
         BinaryPrimitives.WriteInt32LittleEndian(common.AsSpan(14), content.Length);
         BinaryPrimitives.WriteInt32LittleEndian(common.AsSpan(18), content.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(common.AsSpan(22), (ushort)path.Length);
@@ -60,6 +61,18 @@ public sealed class ReleaseTests : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(end.AsSpan(12), size + entry.Length);
         BinaryPrimitives.WriteInt32LittleEndian(end.AsSpan(16), start + local.Length);
         return [.. package[..start], .. local, .. package[start..(start + size)], .. entry, .. end];
+    }
+
+    // .NET 11 checks it when it reads a file from an archive.
+    private static uint Crc32(byte[] content)
+    {
+        uint crc = ~0u;
+        foreach (byte b in content)
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xedb88320 & (0u - (crc & 1)));
+        }
+        return ~crc;
     }
 
     private static SealedRelease Seal(params string[] ids) => Key.Seal(ReleaseStatement.Of([.. ids.Select(id => NuGetPackage.Read(Package(id)))]));
