@@ -60,6 +60,7 @@ internal sealed partial class Commands
         }
         else
         {
+            _options.ActivationBits(8); // refuses a wrong value before anything is read
             FileModel source = OpenFileModel();
             chain = Recorder.Record(source.Chosen(_options), Prompt(source.Text.Encode), steps, temperature, seed, Stops(source.StopTokens), path, threads);
             decode = source.Text.Decode;
