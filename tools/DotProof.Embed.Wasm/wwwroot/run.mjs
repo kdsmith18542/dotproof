@@ -8,6 +8,12 @@ import { dotnet } from './_framework/dotnet.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Node prints the whole source line of an uncaught error, and the runtime's is a megabyte long, so the message gets lost.
+process.on('uncaughtException', e => {
+    fs.writeSync(2, `run.mjs: ${String(e?.stack ?? e).slice(0, 4000)}\n`);
+    process.exit(1);
+});
+
 const argv = process.argv.slice(2);
 const copyIn = [], copyOut = [];
 let i = 0;

@@ -21,3 +21,17 @@ The last token's activations after the final norm: 1,024 integers in Q16.16, not
 ## Data
 
 [SciFact](https://huggingface.co/datasets/mteb/scifact) is downloaded when the test runs and checked by SHA-256. It isn't part of this repository.
+
+## First results
+
+All three marks passed on 1 January 2027.
+
+| | Result |
+| --- | --- |
+| Exactness | the same bits on seven CPU paths and WebAssembly for the 6 sample texts, and on x64 and Arm64 for 784 SciFact texts |
+| Search quality | recall@10 81.72%, against 82.39% for the float model: 0.67 points lower. nDCG@10 0.6968 against 0.7015. Two of 300 queries lost recall and none gained |
+| Speed | 29.3 s on x64 (EPYC 9V74, AVX-512 VNNI) and 23.8 s on Arm64 (Neoverse V3) |
+
+- **Older CPUs are slower.** Two of the 14 x64 machines had only the Avx2 path. They ran SciFact at 78 and 86 tokens per second, which would make the speed test about 64 and 58 seconds: on the edge of the limit.
+- **The vectors are close to the float model's, not equal.** Their cosine similarity has a median of 0.9986 and a minimum of 0.9980, so a check that wants 0.999 against float vectors refuses nearly all of them.
+- **On WebAssembly** the runner can't hash the model file, because .NET's SHA-256 runs out of memory on it there. The workflow checks the file before the run instead.

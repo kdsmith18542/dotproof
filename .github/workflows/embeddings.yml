@@ -109,6 +109,9 @@ jobs:
           fail-on-cache-miss: true
       - run: dotnet workload install wasm-tools
       - run: dotnet publish tools/DotProof.Embed.Wasm -c Release -p:RunAOTCompilation=true -o artifacts/wasm
+      # The runner can't hash a file this large on WebAssembly.
+      - name: Check the weights
+        run: echo "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd  $MODEL/model.safetensors" | sha256sum --check
       - name: Embed the sample
         run: >-
           node artifacts/wasm/wwwroot/run.mjs

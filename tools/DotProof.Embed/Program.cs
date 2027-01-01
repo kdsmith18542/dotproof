@@ -9,7 +9,8 @@ using DotProof.Tools;
 
 // Embedding runner: turns texts into exact vectors with Qwen3-Embedding-0.6B. README.md says what it is used to test.
 //
-//   --model-dir DIR   where config.json, tokenizer.json and model.safetensors are; all three are checked by SHA-256
+//   --model-dir DIR   where config.json, tokenizer.json and model.safetensors are; all three are checked by SHA-256,
+//                     except model.safetensors on WebAssembly
 //   --tokens-only     don't load the weights; write only the token ids
 //   --texts FILE      JSON lines with "id" and "text"
 //   --out FILE        write JSON lines with the id, the token ids and the vector, little-endian int32 in Base64
@@ -53,10 +54,12 @@ if (!options.Has("--tokens-only"))
 {
     var clock = Stopwatch.StartNew();
     using SafetensorsFile file = SafetensorsFile.Open(Path.Combine(dir, "model.safetensors"));
-    string actual = Convert.ToHexStringLower(file.Sha256());
+    // .NET's SHA-256 on WebAssembly runs out of memory on a file this large, so there whoever starts the runner must check it.
+    bool hash = !OperatingSystem.IsBrowser();
+    string actual = hash ? Convert.ToHexStringLower(file.Sha256()) : ModelSha256;
     if (actual != ModelSha256) throw new InvalidDataException($"model.safetensors has SHA-256 {actual}, expected {ModelSha256}.");
     model = QuantizedModel.FromSafetensors(file, llama.Config);
-    Console.WriteLine($"Checked, read and quantized the model in {clock.Elapsed.TotalSeconds:F1} s; {llama.Config.Settings.Arithmetic}, SHA-256 {model.Sha256()}");
+    Console.WriteLine($"{(hash ? "Checked, read" : "Read, without checking,")} and quantized the model in {clock.Elapsed.TotalSeconds:F1} s; {llama.Config.Settings.Arithmetic}{(hash ? $", SHA-256 {model.Sha256()}" : "")}");
 }
 
 if (options.Value("--texts") is string textFile)

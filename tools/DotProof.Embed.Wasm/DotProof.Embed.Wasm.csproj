@@ -10,7 +10,6 @@
     <AssemblyName>DotProof.Embed.Wasm</AssemblyName>
     <WasmEnableSIMD>true</WasmEnableSIMD>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <EmccMaximumHeapSize>4294967296</EmccMaximumHeapSize>
   </PropertyGroup>
 
   <ItemGroup>
