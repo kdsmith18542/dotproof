@@ -20,6 +20,8 @@ dotproof COMMAND [options]
 | [`verify-manifest`](#verify-manifest) | check a manifest and its tiles |
 | [`check-contract`](#check-contract) | check a plan of tool calls against its policy |
 | [`verify-run`](#verify-run) | check the signed record of a contract's run |
+| [`seal-release`](#seal-release) | sign the packages of a release |
+| [`verify-release`](#verify-release) | check downloaded packages against a release's seal |
 
 `dotproof --help` lists the commands, `dotproof COMMAND --help` a command's options, and `dotproof --version` shows the version.
 
@@ -28,8 +30,8 @@ dotproof COMMAND [options]
 - `BYTES` is a number with an optional `k`, `m` or `g` suffix (powers of 1024).
 - Lists such as `F1,F2` are separated by commas without spaces.
 - `--path` picks a CPU path by name: `Scalar`, `Avx2`, `AvxVnni`, `Avx512Vnni`, `AdvSimd` or `ArmDot`. By default `dotproof` picks a vector path when the machine has one. Every path gives the same result.
-- `record`, `rotate`, `revoke`, `link` and `tiles` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
-- A receipt or manifest can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract or run up to 16 MiB. Larger files are refused.
+- `record`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
+- A receipt, manifest or NuGet package can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract, run or release seal up to 16 MiB. The files in a package can be up to 1 GiB together. Larger files are refused.
 - `--threads` defaults to 1. The thread count never changes a result.
 
 ### Exit codes
@@ -262,3 +264,37 @@ dotproof verify-run --trust keys/public-key.json --contract reply.contract.json 
 | `--receipts F1,F2` | the receipts of the run's model calls, in any order; each must belong to a call |
 
 It also takes `--rotations`, `--revocations` and `--verbose`. It runs no model, so check the receipts with [`verify`](#verify) too.
+
+## seal-release
+
+Signs a list of NuGet packages and everything in them. See [Release seals](releases.md).
+
+```sh
+dotproof seal-release --key release-key/signing-key.json --out Example.1.0.0.release.json \
+  Example.1.0.0.nupkg Example.Tool.1.0.0.nupkg
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--key FILE`, `--out FILE` | the signing key and the seal to write |
+| `--force` | overwrite the seal if it already exists |
+
+Give the packages as they were built, before nuget.org adds its signature. They must have the same version and name the same commit. The command prints that commit, and each package's SHA-256.
+
+## verify-release
+
+Checks packages against a release's seal. It exits with code 1 if the seal isn't valid or a package isn't a sealed one.
+
+```sh
+dotproof verify-release --trust release-public-key.json --seal Example.1.0.0.release.json example.1.0.0.nupkg
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--trust FILE` | the public key of the release's signer |
+| `--seal FILE` | the release seal |
+| `--version V` | fail unless the release is this version |
+| `--commit HASH` | fail unless the release is from this commit, given as the full hash |
+| `--all` | fail unless every package of the release is given |
+
+It also takes `--rotations`, `--revocations` and `--verbose`. Packages downloaded from nuget.org pass with the signature that it adds, but that signature [isn't checked](releases.md#what-is-checked).

@@ -30,6 +30,7 @@ public class UntrustedInputTests
         ["rotation"] = (ReceiptFile.WriteRotation(Key.SealRotation(Other)), s => ReceiptFile.ReadRotation(s)),
         ["revocation"] = (ReceiptFile.WriteRevocation(Key.Seal(new KeyRevocation(Key.PublicKey, [Other.PublicKey.KeyId]))), s => ReceiptFile.ReadRevocation(s)),
         ["link"] = (ReceiptFile.WriteReceiptLink(Key.Seal(new ReceiptLink(new byte[32], new byte[32]))), s => ReceiptFile.ReadReceiptLink(s)),
+        ["release"] = (ReleaseFile.Write(Key.Seal(new ReleaseStatement("1.0.0", new string('a', 40), [new("A", 9, new byte[32], [new("A.nuspec", 5, new byte[32])])]))), s => ReleaseFile.Read(s)),
         ["manifest"] = (ManifestFile.Write(Key.Seal(Manifest)), s => ManifestFile.Read(s)),
     };
 

@@ -24,6 +24,7 @@ For example:
 
 - a receipt, manifest, link, rotation or revocation list that passes verification when it shouldn't
 - a key that is trusted when it shouldn't be, or a revoked key that is still accepted when its revocation list was given
+- a package that passes `verify-release` though it isn't the sealed one
 - a timestamp proof that is accepted for the wrong receipt or time
 - a signing key or password that leaks into output, receipts or error messages, or a weakness in how keys are encrypted
 - a malformed file that runs code, writes outside the chosen output paths, or uses up memory

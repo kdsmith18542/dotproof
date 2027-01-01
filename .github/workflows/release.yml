@@ -10,6 +10,9 @@ on:
         description: The version to release, as in Directory.Build.props
         required: true
         type: string
+      seal:
+        description: The contents of the release seal. Required to publish once the repository has release-public-key.json.
+        type: string
       publish:
         description: Publish to NuGet. A published version can be hidden, but never deleted or replaced.
         type: boolean
@@ -33,6 +36,7 @@ jobs:
       actions: read
     outputs:
       run: ${{ steps.ci.outputs.run }}
+      sealed: ${{ steps.seal.outputs.sealed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Find the CI run that tested this commit
@@ -86,10 +90,55 @@ jobs:
             echo '```'
             cat notes.md
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: inputs.seal != ''
+        with:
+          dotnet-version: 11.0.x
+      # The seal is made on the maintainer's computer, so no signing key is stored here.
+      - name: Check the seal
+        id: seal
+        env:
+          SEAL: ${{ inputs.seal }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          key=release-public-key.json
+          if [ -z "$SEAL" ]; then
+            if [ ! -f "$key" ]; then echo "::notice::The repository has no $key, so this release isn't sealed."; exit 0; fi
+            if [ "$PUBLISH" = true ]; then fail "The repository has $key, so publishing needs a seal. docs/development.md has the steps."; fi
+            echo "::notice::No seal was given, so none was checked. Publishing needs one."
+            exit 0
+          fi
+          [ -f "$key" ] || fail "A seal was given, but the repository has no $key to check it with."
+          file="DotProof.$VERSION.release.json"
+          printf '%s\n' "$SEAL" > "$file"
+          dotnet tool install DotProof.Tool --version "$VERSION" --source packages --tool-path "$RUNNER_TEMP/tool"
+          if ! "$RUNNER_TEMP/tool/dotproof" verify-release --trust "$key" --seal "$file" --version "$VERSION" --commit "$GITHUB_SHA" --all packages/*.nupkg > seal.txt; then
+            cat seal.txt
+            fail "The seal doesn't match the packages."
+          fi
+          cat seal.txt
+          {
+            echo
+            echo '### Seal'
+            echo
+            echo "The packages are sealed with the key \`$(jq -r .key_id "$key")\`. The seal is attached as \`$file\`. [Release seals]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/v$VERSION/docs/releases.md) shows how to check them."
+          } >> notes.md
+          {
+            echo '```'
+            cat seal.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "sealed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.seal.outputs.sealed == 'true'
+        with:
+          name: release-seal
+          path: DotProof.*.release.json
 
   publish:
     name: publish to NuGet
@@ -127,7 +176,7 @@ jobs:
 
   github-release:
     name: tag and GitHub release
-    needs: publish
+    needs: [check, publish]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -135,10 +184,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.check.outputs.sealed == 'true'
+        with:
+          name: release-seal
+          path: seal
       - name: Create the release and its tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=()
           if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "DotProof $VERSION" --notes-file notes.md "${prerelease[@]}"
+          seal=()
+          if [ -d seal ]; then seal=(seal/*.release.json); fi
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "DotProof $VERSION" --notes-file notes.md "${prerelease[@]}" "${seal[@]}"

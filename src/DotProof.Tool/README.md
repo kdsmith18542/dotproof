@@ -53,11 +53,12 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Llama and Qwen3
 | `link` | states that one receipt follows another |
 | `stamp`, `upgrade` | timestamp a file with OpenTimestamps |
 | `check-contract`, `verify-run` | check a plan of tool calls, and the signed record of its run |
+| `seal-release`, `verify-release` | sign the NuGet packages of a release, and check downloaded ones |
 | `tiles`, `plan`, `verify-manifest` | split a model into hashed tiles, to run it within a memory budget |
 
 `dotproof COMMAND --help` lists a command's options. The [command-line reference](https://github.com/kdsmith18542/dotproof/blob/main/docs/command-line.md) has more examples.
 
-`record`, `rotate`, `revoke`, `link` and `tiles` don't overwrite an existing receipt, manifest or other output file unless you add `--force`.
+`record`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing receipt, manifest or other output file unless you add `--force`.
 
 The exit code is 0 for success, 1 if a check failed, a run doesn't fit its budget or a timestamp isn't finished, and 2 if the command couldn't run.
 
