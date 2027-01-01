@@ -11,6 +11,7 @@ dotproof COMMAND [options]
 | [`keygen`](#keygen) | create a signing key and its public key |
 | [`record`](#record) | run a model and write a signed receipt |
 | [`verify`](#verify) | check receipts by running the model again |
+| [`embed`](#embed) | turn texts into vectors for search |
 | [`rotate`](#rotate) | hand trust from one signing key to another |
 | [`revoke`](#revoke) | write a signed list of keys that must no longer be trusted |
 | [`link`](#link) | state that one receipt follows another |
@@ -30,8 +31,8 @@ dotproof COMMAND [options]
 - `BYTES` is a number with an optional `k`, `m` or `g` suffix (powers of 1024).
 - Lists such as `F1,F2` are separated by commas without spaces.
 - `--path` picks a CPU path by name: `Scalar`, `Avx2`, `AvxVnni`, `Avx512Vnni`, `AdvSimd` or `ArmDot`. By default `dotproof` picks a vector path when the machine has one. Every path gives the same result.
-- `record`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
-- A receipt, manifest or NuGet package can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract, run or release seal up to 16 MiB. The files in a package can be up to 1 GiB together. Larger files are refused.
+- `record`, `embed`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
+- A receipt, manifest, file of texts or NuGet package can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract, run or release seal up to 16 MiB. The files in a package can be up to 1 GiB together. Larger files are refused.
 - `--threads` defaults to 1. The thread count never changes a result.
 
 ### Exit codes
@@ -46,7 +47,7 @@ An option that is unknown, repeated or without its value gives code 2. So does o
 
 ## Choosing a model
 
-`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but `--manifest`.
+`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but `--manifest`, and [`embed`](#embed) only a Hugging Face model or `--synthetic`.
 
 | Options | Model |
 | --- | --- |
@@ -150,6 +151,41 @@ dotproof verify --trust keys/public-key.json --replay none story.receipt.json
 | `--verbose` | list every check, not only the failures |
 
 Every receipt must come from the model given, so verify receipts from different models separately. `--synthetic` covers all of DotProof's built-in test models.
+
+## embed
+
+Turns texts into vectors for search. It needs a model made for that, such as [Qwen3-Embedding-0.6B](models.md#qwen3-embedding-06b).
+
+```sh
+# The texts to search, one JSON object on each line: {"id": "a1", "text": "..."}
+dotproof embed --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --max-tokens 2048 --threads 4 --out vectors.jsonl
+
+# A search query, in the form this model expects
+dotproof embed --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --text $'Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:how do I check a signature' \
+  --out query.jsonl
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--out FILE` | the file to write |
+| `--force` | overwrite it if it already exists |
+| `--texts FILE` or `--text TEXT` | the texts, or a single one; ids must be different, and other fields are ignored |
+| `--max-tokens N` | cut longer texts to N tokens, keeping the token that ends them; without it, a text that is too long for the model is an error |
+| `--activations 8\|16` | [activation rounding](arithmetic.md#activation-rounding) (default: 16 for Hugging Face models, otherwise 8) |
+| `--path P`, `--threads N` | the CPU path and the number of threads; each thread works on a text of its own |
+
+The output has a line for each text, in the same order:
+
+```json
+{"id":"a1","tokens":212,"vector":[-71804,20515,...]}
+```
+
+- **Numbers.** The vector holds the model's values times 65536, as whole numbers. It isn't scaled to length 1, so compare vectors by cosine similarity.
+- **Checking.** The same model files, texts and options give the same file, byte for byte, on every machine. `embed` prints its SHA-256, so run the command again and compare. Receipts don't cover vectors.
+- **Comparing.** Only compare vectors made with the same model and the same `--activations`. `embed` prints the integer model's hash, which covers both.
+- **Memory.** Besides the model, each thread needs room for its longest text. With Qwen3-Embedding-0.6B that is about 0.5 GB for 2,048 tokens, so set `--max-tokens` if some texts are very long.
 
 ## rotate
 

@@ -70,6 +70,14 @@ The empty `<think>` block makes the model answer without reasoning first.
 
 Qwen3 differs from Llama in two ways that DotProof supports: each head's queries and keys are [normalized](arithmetic.md#running-a-model), and the head size can differ from dim / heads. See [its accuracy](performance.md#qwen3-06b). The larger dense Qwen3 models have the same design, but they haven't been tested. Mixture-of-experts models (`qwen3_moe`) aren't supported.
 
+### Qwen3-Embedding-0.6B
+
+[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) turns a text into a vector of 1,024 numbers for search, under Apache 2.0. Download `model.safetensors` (1.2 GB), `config.json` and `tokenizer.json` from its page, and pass them to [`dotproof embed`](command-line.md#embed), or use `Embedder` in the library.
+
+The model expects a search query to start with an instruction, as the example there shows. The texts to search need none. In [a test](../tools/DotProof.Embed/README.md), its search quality stayed within 1 point of recall@10 of the float model's.
+
+The vector is read from the last token, `<|endoftext|>`, which this model's `tokenizer.json` adds to every text. Use that file and not Qwen3-0.6B's, which doesn't.
+
 ## Hugging Face tokenizers
 
 `HuggingFaceTokenizer` reads a model's `tokenizer.json` and gives the same token ids as Hugging Face's tokenizers library.

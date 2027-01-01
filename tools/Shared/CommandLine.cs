@@ -38,8 +38,8 @@ internal sealed class CommandLine
             }
             else if (spec.Values.Contains(arg))
             {
-                // Only --prompt is free text, so only its value may look like an option or be empty.
-                if (i + 1 >= a.Length || (arg != "--prompt" && (a[i + 1].StartsWith("--", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(a[i + 1]))))
+                // Only the value of free text may look like an option or be empty.
+                if (i + 1 >= a.Length || (!IsFreeText(arg) && (a[i + 1].StartsWith("--", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(a[i + 1]))))
                     throw new ArgumentException($"{arg} needs a value.");
                 if (!line._values.TryAdd(arg, a[++i])) throw new ArgumentException($"{arg} is given twice.");
             }
@@ -52,6 +52,9 @@ internal sealed class CommandLine
         }
         return line;
     }
+
+    /// <summary>Whether the option's value is text for a model, which can be anything.</summary>
+    public static bool IsFreeText(string option) => option is "--prompt" or "--text";
 
     /// <summary>The option's value, or null if it wasn't given.</summary>
     public string? Value(string name) => _values.GetValueOrDefault(name);
