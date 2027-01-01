@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Signed receipts for search vectors. Existing receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
+
+### New
+
+- `dotproof embed --receipt FILE --key FILE` also writes a signed receipt for the vectors. `dotproof verify-vectors` checks a file of vectors against it, by making all of them again, some picked at random, or none. See [Receipts for vectors](https://github.com/kdsmith18542/dotproof/blob/main/docs/receipts.md#receipts-for-vectors).
+- The library has the same as `VectorReceipt`, `VectorReceiptFile` and `VectorVerifier`. `Embedder.EmbedAll` makes the vectors of many texts on several threads, and `Embedder.Cut` cuts a text's tokens as `embed --max-tokens` does.
+
+### Changed
+
+- When a file of texts uses an id twice, `dotproof embed` names the line, and no longer prints the id.
+
 ## 0.1.0-preview.5
 
 Vectors for search and Hugging Face models in tiles, both from the command line.

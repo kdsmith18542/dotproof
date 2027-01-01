@@ -34,6 +34,7 @@ A run or model fits exactly one version, and a file that claims another is rejec
 
 | Format | File |
 | --- | --- |
+| `dotproof-vector-receipt/1` | [receipt for vectors](receipts.md#receipts-for-vectors) |
 | `dotproof-public-key/1` | public key |
 | `dotproof-signing-key/1` | signing key, plain text |
 | `dotproof-signing-key-encrypted/1` | [encrypted signing key](keys.md#encrypted-signing-keys) |
@@ -84,8 +85,27 @@ A seal signs a tag, the signer's key id and the hash of the statement, with both
 | Link | `dotproof/receipt-link/1/seal` | `dotproof-receipt-link/1` |
 | Contract run | `dotproof/contract-run/1/seal` | `dotproof-contract-run/1` |
 | Release | `dotproof/release/1/seal` | `dotproof-release/1` |
+| Receipt for vectors | `dotproof/vector-receipt/1/seal` | `dotproof-vector-receipt/1` |
 
 Version 2 receipts and manifests use the same seal tags and contexts, because the hash they sign already differs.
+
+## Receipts for vectors
+
+The hash of a receipt for vectors uses the encoding under [Record hashes](#record-hashes), with the tag `dotproof/vector-receipt/1/body`. Its contents are, in this order:
+
+1. The arithmetic's name in ASCII, with its length in front.
+2. SHA-256 of the checkpoint, of the tokenizer and of the integer model.
+3. The settings: rotary base as int32, pair layout as one byte (0 interleaved, 1 half), ε in Q32.32 as int64, and QK norm as one byte (0 or 1).
+4. `max_tokens` and `dimensions` as int32. `max_tokens` is 0 if there was no limit.
+5. The number of texts as 32 bits, then for each text: its id in UTF-8 with the length in front, SHA-256 of the text, the number of tokens as int32, SHA-256 of the tokens and SHA-256 of the vector.
+
+The file holds this hash as `receipt_sha256`, and the seal signs it. The hashes of a text's parts have no tag and no length in front:
+
+- **Text.** The whole text in UTF-8, also if it was cut. A text that isn't valid Unicode is refused.
+- **Tokens.** The tokens the model got, each a little-endian int32. They include the ones the tokenizer adds.
+- **Vector.** The numbers, each a little-endian int32 in Q16.16, as logits are hashed in receipts for runs.
+
+A receipt has at least one text, every id is different, and every text has at least one token and no more than `max_tokens`, unless that is 0. The settings must belong to the arithmetic named. A file that breaks a rule is refused.
 
 ## Contracts and runs
 

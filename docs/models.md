@@ -72,7 +72,7 @@ Qwen3 differs from Llama in two ways that DotProof supports: each head's queries
 
 ### Qwen3-Embedding-0.6B
 
-[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) turns a text into a vector of 1,024 numbers for search, under Apache 2.0. Download `model.safetensors` (1.2 GB), `config.json` and `tokenizer.json` from its page, and pass them to [`dotproof embed`](command-line.md#embed), or use `Embedder` in the library.
+[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) turns a text into a vector of 1,024 numbers for search, under Apache 2.0. Download `model.safetensors` (1.2 GB), `config.json` and `tokenizer.json` from its page, and pass them to [`dotproof embed`](command-line.md#embed), or use `Embedder` in the library. `embed` can also write a [signed receipt](receipts.md#receipts-for-vectors), so others can check the vectors.
 
 The model expects a search query to start with an instruction, as the example there shows. The texts to search need none. In [a test](../tools/DotProof.Embed/README.md), its search quality stayed within 1 point of recall@10 of the float model's.
 

@@ -264,15 +264,7 @@ public static class SpotCheck
     /// </summary>
     public static (int[] Steps, long Macs) Pick(ModelConfig c, int promptTokens, int steps, long macBudget, ulong seed)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(steps, 0);
-        if (seed == 0) seed = 0x9E3779B97F4A7C15UL; // xorshift needs a nonzero state
-        int[] order = [.. Enumerable.Range(0, steps)];
-        for (int i = order.Length - 1; i > 0; i--)
-        {
-            seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27;
-            int j = (int)((seed * 0x2545F4914F6CDD1DUL) % (ulong)(i + 1));
-            (order[i], order[j]) = (order[j], order[i]);
-        }
+        int[] order = Shuffle(steps, seed);
         var chosen = new List<int>();
         long used = 0;
         foreach (int s in order)
@@ -284,5 +276,26 @@ public static class SpotCheck
         }
         chosen.Sort();
         return ([.. chosen], used);
+    }
+
+    /// <summary>Picks at most <paramref name="most"/> of <paramref name="count"/> things to check, counted from 0 and in ascending order.</summary>
+    public static int[] Pick(int count, int most, ulong seed)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(most);
+        return [.. Shuffle(count, seed).Take(most).Order()];
+    }
+
+    private static int[] Shuffle(int count, ulong seed)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 0);
+        if (seed == 0) seed = 0x9E3779B97F4A7C15UL; // xorshift needs a nonzero state
+        int[] order = [.. Enumerable.Range(0, count)];
+        for (int i = order.Length - 1; i > 0; i--)
+        {
+            seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27;
+            int j = (int)((seed * 0x2545F4914F6CDD1DUL) % (ulong)(i + 1));
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+        return order;
     }
 }

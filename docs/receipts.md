@@ -1,5 +1,7 @@
 # Receipts
 
+This page is about receipts for runs, which generate text. [Receipts for vectors](#receipts-for-vectors) have a section of their own.
+
 A receipt records one generation run as a hash chain. A seal signs the chain's last hash, called the head. Because DotProof's arithmetic is bit-exact, anyone with the model files, the signer's public key and the receipt can recompute the run and must get the same logits and tokens.
 
 ## Contents
@@ -39,6 +41,43 @@ A full replay already knows every token, so it runs up to 128 of them per pass i
 - Where the prompt came from, or what happened to the text afterwards.
 - When the run happened. A [timestamp](#timestamps) can show by when the receipt existed.
 - That it is the signer's only receipt, or where it falls in a sequence. [Links](#links) can state an order.
+
+## Receipts for vectors
+
+[`dotproof embed`](command-line.md#embed) can write a receipt for the vectors it makes. It states which vector the model gave for each text. The same arithmetic makes those vectors the same on every machine, so [`dotproof verify-vectors`](command-line.md#verify-vectors) can make them again and compare them bit for bit.
+
+```sh
+dotproof embed --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --out vectors.jsonl --key keys/signing-key.json --receipt vectors.receipt.json
+
+dotproof verify-vectors --trust keys/public-key.json --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --vectors vectors.jsonl vectors.receipt.json
+```
+
+| Part | What it holds |
+| --- | --- |
+| Header | the arithmetic version; SHA-256 of the checkpoint, the tokenizer and the integer model; the model's settings; the token limit that longer texts were cut to; how many numbers a vector has |
+| Each text, in order | its id, the number of tokens, and SHA-256 of the whole text, of its tokens and of its vector |
+
+One hash covers all of it, and the seal signs that hash with the same two [signatures](#signatures). The seal is of its own kind, so it can't be used for a run or the other way round.
+
+| Mode | Needs | What it catches |
+| --- | --- | --- |
+| `none` | the vectors, and the texts if you want them checked | changes by anyone without the signing key |
+| `spot` | also the texts and the model | a false vector among those picked, even if the signer lied |
+| `full` | also the texts and the model | a false vector anywhere, even if the signer lied |
+
+Every mode checks that all the vectors are the receipt's, in number, order and value.
+
+**Chance of a miss.** A spot check finds a signer's false vectors only if it picks one of them. If a share p of the vectors is false, picking n of them misses all with a chance of about (1 - p)^n. With the default of 20, that is 36% if 5% are false, and 1.2% if 20% are. With 100, it is 0.6% if 5% are. A single false vector among many is likely to be missed, so use `full` if one matters.
+
+What such a receipt doesn't show:
+
+- **Whether the vectors are any good.** It shows which model made them, not that they suit your search.
+- **Where the texts came from**, or that the list is complete.
+- **When they were made.** A [timestamp](#timestamps) works for these receipts too, with `verify-vectors --timestamps`.
+
+**Privacy.** The receipt holds ids and hashes, not the texts. That doesn't make the texts secret: anyone can hash a guess and compare, which is easy for a short text such as a name or a yes or no. The ids can be read as they are.
 
 ## Links
 

@@ -49,7 +49,8 @@ Other llama2.c models work with `--model` and `--tokenizer`, and Llama and Qwen3
 | `keygen` | creates a signing key and its public key |
 | `record` | runs a model and writes a signed receipt |
 | `verify` | checks receipts by running the model again |
-| `embed` | turns texts into vectors for search, the same on every machine |
+| `embed` | turns texts into vectors for search, the same on every machine, with a signed receipt if you want one |
+| `verify-vectors` | checks vectors against their receipt by making them again |
 | `rotate`, `revoke` | hand trust from one key to another, or withdraw it |
 | `link` | states that one receipt follows another |
 | `stamp`, `upgrade` | timestamp a file with OpenTimestamps |
@@ -66,7 +67,7 @@ The exit code is 0 for success, 1 if a check failed, a run doesn't fit its budge
 ## Limits
 
 - This is a preview, so commands and options may change.
-- Signatures alone show who vouched for a run. Only running the model again shows that it is true, so `verify --replay none` proves less than a replay.
+- Signatures alone show who vouched for a run. Only running the model again shows that it is true, so `--replay none` proves less than a replay.
 - A receipt shows what the model computed for a prompt. It doesn't show who wrote the prompt.
 - A signing key is saved as plain text unless you encrypt it with `--password-env`.
 - Only `stamp` and `upgrade` use the network.

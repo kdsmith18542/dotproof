@@ -105,6 +105,20 @@ expect 0 "1 vector(s) of" embed --synthetic --text "Once upon a time" --out quer
 if [ "$(head -n 1 vectors.jsonl | sed 's/"id":"a"/"id":"text"/')" != "$(cat query.jsonl)" ]; then echo "FAIL: --text gives another vector than --texts."; exit 1; fi
 expect 2 "vectors.jsonl already exists" embed --synthetic --texts texts.jsonl --out vectors.jsonl
 
+# A receipt for vectors. Its name doesn't end in .receipt.json, because CI runs verify on those.
+expect 0 "sealed by" embed --synthetic --texts texts.jsonl --out sealed.jsonl --key keys/signing-key.json --receipt sealed.json
+cmp vectors.jsonl sealed.jsonl
+vectors=(verify-vectors --trust keys/public-key.json --vectors sealed.jsonl)
+expect 0 "Every one was recomputed." "${vectors[@]}" --synthetic --texts texts.jsonl sealed.json
+expect 0 "Recomputed 1 of them." "${vectors[@]}" --synthetic --texts texts.jsonl --replay spot --spot-texts 1 sealed.json
+expect 0 "None was recomputed" "${vectors[@]}" --replay none sealed.json
+sed '2s/"vector":\[/&1/; 2s/\[1-/[1/' vectors.jsonl > changed.jsonl
+if cmp -s vectors.jsonl changed.jsonl; then echo "FAIL: the edit changed nothing."; exit 1; fi
+expect 1 "vector 2 differs" "${vectors[@]/%sealed.jsonl/changed.jsonl}" --replay none sealed.json
+sed 's/a dog/a cat/' texts.jsonl > other-texts.jsonl
+expect 1 "text 2 differs" "${vectors[@]}" --synthetic --texts other-texts.jsonl sealed.json
+expect 1 "trusted key" verify-vectors --trust other/public-key.json --vectors sealed.jsonl --replay none sealed.json
+
 # Options that don't fit together.
 expect 2 "No model is given" verify --trust keys/public-key.json synthetic.receipt.json
 expect 2 "--memory needs --manifest" verify --trust keys/public-key.json --synthetic --memory 1g synthetic.receipt.json
