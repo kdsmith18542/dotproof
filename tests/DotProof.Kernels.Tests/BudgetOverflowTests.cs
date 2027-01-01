@@ -1,5 +1,6 @@
 using System.Numerics;
 using DotProof.Model;
+using DotProof.Model.Conformance;
 
 namespace DotProof.Kernels.Tests;
 
@@ -71,5 +72,38 @@ public sealed class BudgetOverflowTests
             Assert.InRange(used, 0, limit);
             if (prompt == 300_000) Assert.Empty(steps);
         }
+    }
+
+    // The steps that 0.1.0-preview.5 picked for these seeds, so a check can be repeated with any version.
+    [Theory]
+    [InlineData(0, 4_000_000, new[] { 0, 18 }, 3983488)]
+    [InlineData(1, 4_000_000, new[] { 0, 4, 9 }, 3967872)]
+    [InlineData(12345, 1_000_000, new[] { 1 }, 856448)]
+    [InlineData(12345, 4_000_000, new[] { 7, 11 }, 3953920)]
+    [InlineData(ulong.MaxValue, 4_000_000, new[] { 21 }, 3701888)]
+    public void A_seed_keeps_picking_the_same_steps(ulong seed, long budget, int[] steps, long macs)
+    {
+        (int[] picked, long used) = SpotCheck.Pick(SyntheticCheck.Model.Config, 5, 40, budget, seed);
+        Assert.Equal(steps, picked);
+        Assert.Equal(macs, used);
+    }
+
+    // The numbers come from the same generator written in Python.
+    [Theory]
+    [InlineData(100, 6, 0, new[] { 2, 9, 47, 50, 57, 85 })]
+    [InlineData(100, 6, 12345, new[] { 19, 31, 41, 59, 68, 87 })]
+    [InlineData(100, 6, ulong.MaxValue, new[] { 6, 11, 13, 27, 53, 94 })]
+    [InlineData(5, 20, 7, new[] { 0, 1, 2, 3, 4 })]
+    [InlineData(5, 0, 7, new int[0])]
+    [InlineData(0, 5, 7, new int[0])]
+    public void A_seed_picks_the_same_texts_everywhere(int count, int most, ulong seed, int[] expected) => Assert.Equal(expected, SpotCheck.Pick(count, most, seed));
+
+    [Fact]
+    public void Every_text_is_picked_about_equally_often()
+    {
+        var times = new int[10];
+        for (ulong seed = 1; seed <= 10_000; seed++)
+            foreach (int i in SpotCheck.Pick(10, 3, seed * 0x9E3779B97F4A7C15UL)) times[i]++;
+        Assert.All(times, t => Assert.InRange(t, 2800, 3200));
     }
 }

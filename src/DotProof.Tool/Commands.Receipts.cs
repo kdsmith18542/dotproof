@@ -147,9 +147,7 @@ internal sealed partial class Commands
             int chunk = 0;
             if (source is not null)
             {
-                // Replay in the arithmetic the receipt names. An unknown name is refused by the structure check.
-                model = (source.Known.FirstOrDefault(m => m.ModelSha256.AsSpan().SequenceEqual(h.ModelSha256)) ?? source.Known[0])
-                    .WithActivationBits(ModelSettings.ActivationBitsOf(h.Arithmetic));
+                model = source.For(h.ModelSha256, h.Arithmetic);
             }
             else if (manifest is not null)
             {

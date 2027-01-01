@@ -12,7 +12,7 @@ DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so x64, 
 - **Signed receipts.** Each receipt carries both an ML-DSA-65 (post-quantum) and an Ed25519 signature, and both must be valid.
 - **Replay verification.** Recompute a whole run, a few chosen steps, or check the signatures alone.
 - **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
-- **Exact vectors for search.** Turn texts into vectors that anyone can recompute, bit for bit.
+- **Exact vectors for search.** Turn texts into vectors that anyone can recompute, bit for bit, with a [signed receipt](docs/receipts.md#receipts-for-vectors) to check them against.
 - **Contracts for tool calls.** Plan an agent's tool calls in F#, and check what they can cost and send before anything runs.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
 

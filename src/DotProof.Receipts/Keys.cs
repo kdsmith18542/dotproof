@@ -115,6 +115,13 @@ public sealed class ReceiptSigningKey
         return new(release, Sign(SealDomain.Release, ReleaseFormat.Hash(release)));
     }
 
+    /// <summary>Seals a receipt for vectors, in its own domain. Throws <see cref="ArgumentException"/> if it breaks a rule of the format.</summary>
+    public SealedVectorReceipt Seal(VectorReceipt receipt)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        return new(receipt, Sign(SealDomain.VectorReceipt, VectorReceiptFormat.Hash(receipt)));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -144,6 +151,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
     public static readonly SealDomain Link = new(ReceiptLinkFormat.SealTag, ReceiptLinkFormat.MlDsaContext);
     public static readonly SealDomain ContractRun = new(ContractRunFormat.SealTag, ContractRunFormat.MlDsaContext);
     public static readonly SealDomain Release = new(ReleaseFormat.SealTag, ReleaseFormat.MlDsaContext);
+    public static readonly SealDomain VectorReceipt = new(VectorReceiptFormat.SealTag, VectorReceiptFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>
@@ -161,6 +169,29 @@ public sealed record ReceiptSeal(ReceiptPublicKey PublicKey, byte[] MlDsa65Signa
 
     /// <summary>Whether the Ed25519 signature verifies as a receipt seal for <paramref name="headHash"/>.</summary>
     public bool Ed25519Valid(byte[] headHash) => Ed25519Valid(SealDomain.Receipt, headHash);
+
+    /// <summary>Checks a seal over <paramref name="digest"/>: a trusted key and both signatures.</summary>
+    /// <param name="what">What is sealed, for the messages.</param>
+    internal List<VerifyCheck> Check(SealDomain domain, byte[] digest, IReadOnlyList<ReceiptPublicKey> trusted, string what)
+    {
+        string key = PublicKey.KeyIdHex[..16];
+        bool known = trusted.Any(k => k.SameKey(PublicKey));
+        bool mlDsa = Try(() => MlDsa65Valid(domain, digest)), ed = Try(() => Ed25519Valid(domain, digest));
+        return
+        [
+            new("trusted key", known, known ? $"key {key}" : $"key {key} is not one of the {trusted.Count} trusted key(s)"),
+            new("ML-DSA-65 signature", mlDsa, mlDsa ? "valid" : $"INVALID for this {what} and key"),
+            new("Ed25519 signature", ed, ed ? "valid" : $"INVALID for this {what} and key"),
+        ];
+    }
+
+    // A malformed key or signature makes the libraries throw; that is a failed check, not a crash.
+    private static bool Try(Func<bool> check)
+    {
+        try { return check(); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException
+            or Org.BouncyCastle.Crypto.CryptoException or IndexOutOfRangeException) { return false; }
+    }
 
     internal bool MlDsa65Valid(SealDomain domain, byte[] digest)
     {

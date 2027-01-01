@@ -440,7 +440,7 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     }
 
     [Theory]
-    [InlineData("{\"id\":\"a\",\"text\":\"b\"}\n{\"id\":\"a\",\"text\":\"c\"}", "line 2: id a is used twice")]
+    [InlineData("{\"id\":\"a\",\"text\":\"b\"}\n{\"id\":\"a\",\"text\":\"c\"}", "line 2: its id is used twice")]
     [InlineData("\n{\"id\":1,\"text\":\"b\"}", "line 2: it must be a JSON object")]
     [InlineData("{\"id\":\"a\"}", "\"text\" is missing")]
     [InlineData("[]", "line 1: it must be a JSON object")]
@@ -465,6 +465,186 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Assert.Equal("old", File.ReadAllText(_w.In("old.jsonl")));
         _w.Ok("embed --synthetic --text Hi --out @old.jsonl --force");
         Assert.Single(ReadVectors("old.jsonl"));
+    }
+
+    private const string VerifyVectors = "verify-vectors " + Trust + " ";
+
+    // Five texts in a folder of their own, with their vectors and the receipt, and the options that name the model and the texts.
+    private string SealedVectors(string dir, string options = "")
+    {
+        VectorModel();
+        Directory.CreateDirectory(_w.In(dir));
+        File.WriteAllLines(_w.In(dir + "/t.jsonl"), new[] { "word", "a longer text\nwith two lines", "", new string('7', 60), "the last" }.Select((t, i) => JsonSerializer.Serialize(new { id = $"t{i}", text = t })));
+        string output = _w.Ok($"embed {Vectors} --texts @{dir}/t.jsonl {options} --out @{dir}/v.jsonl --key @keys/signing-key.json --receipt @{dir}/r.json");
+        Assert.Contains($"Wrote {_w.In(dir + "/r.json")}, sealed by ", output);
+        return $"{Vectors} --texts @{dir}/t.jsonl";
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("--max-tokens 10")]
+    [InlineData("--activations 8")]
+    public void Vectors_with_a_receipt_verify_in_every_mode(string options)
+    {
+        string dir = "sealed" + options.Replace("-", "").Replace(" ", ""), model = SealedVectors(dir, options), files = $"--vectors @{dir}/v.jsonl @{dir}/r.json";
+        // The receipt changes nothing in the vectors.
+        _w.Ok($"embed {model} {options} --out @{dir}/plain.jsonl");
+        Assert.Equal(File.ReadAllBytes(_w.In(dir + "/plain.jsonl")), File.ReadAllBytes(_w.In(dir + "/v.jsonl")));
+
+        Assert.Contains("All 5 vector(s) are the ones in the receipt. Every one was recomputed.", _w.Ok($"{VerifyVectors}{model} {files}"));
+        Assert.Contains("Every one was recomputed.", _w.Ok($"{VerifyVectors}{model} --path Scalar --threads 3 --replay full {files}"));
+        string spot = _w.Ok($"{VerifyVectors}{model} --replay spot --spot-texts 2 --spot-seed 5 --verbose {files}");
+        Assert.Contains("Recomputed 2 of them.", spot);
+        Assert.Contains("ok   replay: 2 of 5 vectors recomputed", spot);
+        Assert.Contains("Every one was recomputed.", _w.Ok($"{VerifyVectors}{model} --replay spot {files}")); // 20 by default
+        Assert.Contains("None was recomputed, and the texts were not checked.", _w.Ok($"{VerifyVectors}--replay none {files}"));
+        string none = _w.Ok($"{VerifyVectors}--replay none --texts @{dir}/t.jsonl {files}");
+        Assert.Contains("None was recomputed.", none);
+        Assert.DoesNotContain("not checked", none);
+    }
+
+    [Fact]
+    public void A_single_text_and_the_built_in_model_can_have_a_receipt()
+    {
+        _w.Ok("embed --synthetic --text Hi --out @one.jsonl --key @keys/signing-key.json --receipt @one.json");
+        _w.Ok($"{VerifyVectors}--synthetic --text Hi --vectors @one.jsonl @one.json");
+        Fails(1, "texts: text 1 differs from the receipt's", $"{VerifyVectors}--synthetic --text Ho --vectors @one.jsonl @one.json");
+    }
+
+    [Fact]
+    public void Files_that_are_not_the_receipts_fail_with_exit_code_1()
+    {
+        string model = SealedVectors("changed");
+        string[] vectors = File.ReadAllLines(_w.In("changed/v.jsonl")), texts = File.ReadAllLines(_w.In("changed/t.jsonl"));
+        string Write(string name, IEnumerable<string> lines) { File.WriteAllLines(_w.In("changed/" + name), lines); return "@changed/" + name; }
+        void Wrong(string message, string vectorFile, string options) => Fails(1, message, $"{VerifyVectors}{options} --vectors {vectorFile} @changed/r.json");
+
+        string number = Write("number.jsonl", vectors.Select((l, i) => i == 3 ? Regex.Replace(l, @"(\d)\]", m => $"{(m.Groups[1].Value[0] - '0' + 1) % 10}]") : l));
+        foreach (string mode in new[] { model, model + " --replay spot --spot-texts 1", "--replay none" })
+        {
+            Wrong("vectors: vector 4 differs from the receipt's", number, mode);
+            Wrong("there are 4 vectors; the receipt has 5", Write("short.jsonl", vectors[..4]), mode);
+            Wrong("there are more vectors than the 5", Write("long.jsonl", [.. vectors, vectors[0]]), mode);
+            Wrong("vector 1 has another id", Write("order.jsonl", vectors.Reverse()), mode);
+        }
+        Write("t2.jsonl", texts.Select(t => t.Replace("the last", "the least")));
+        Wrong("texts: text 5 differs from the receipt's", "@changed/v.jsonl", $"{Vectors} --texts @changed/t2.jsonl");
+        Wrong("texts: text 5 differs from the receipt's", "@changed/v.jsonl", "--replay none --texts @changed/t2.jsonl");
+        Fails(1, "trusted key", $"verify-vectors --trust @other/public-key.json --replay none --vectors @changed/v.jsonl @changed/r.json");
+
+        // Another model, and the same one with another tokenizer.
+        Wrong("model files: the checkpoint or tokenizer given differs", "@changed/v.jsonl", "--synthetic --texts @changed/t.jsonl");
+        Wrong("model files: the checkpoint or tokenizer given differs", "@changed/v.jsonl", model.Replace("@q-tokenizer.json", "@tokenizer.json"));
+        // The right files with another config, which decides the settings.
+        File.WriteAllText(_w.In("changed/config.json"), SyntheticQwen3.Config.Replace("\"rope_theta\": 1000000", "\"rope_theta\": 10000"));
+        Wrong("model settings", "@changed/v.jsonl", model.Replace("@q-config.json", "@changed/config.json"));
+
+        // Receipts that are damaged, of another kind, or too large.
+        string receipt = File.ReadAllText(_w.In("changed/r.json"));
+        File.WriteAllText(_w.In("changed/r2.json"), receipt.Replace("\"id\": \"t0\"", "\"id\": \"t9\""));
+        Fails(1, "read: The stored receipt_sha256 differs", $"{VerifyVectors}--replay none --vectors @changed/v.jsonl @changed/r2.json");
+        Fails(1, "FAIL", $"{VerifyVectors}--replay none --vectors @changed/v.jsonl @file.receipt.json");
+        Fails(1, "FAIL", $"verify {Trust} --replay none @changed/r.json");
+        Fails(2, "nothere.jsonl", $"{VerifyVectors}--replay none --vectors @nothere.jsonl @changed/r.json");
+        Fails(2, "nothere.json", $"{VerifyVectors}--replay none --vectors @changed/v.jsonl @nothere.json");
+        using (FileStream f = File.Create(_w.In("changed/big.json"))) f.SetLength((128 << 20) + 1);
+        Fails(1, "too large: at most 134217728 bytes", $"{VerifyVectors}--replay none --vectors @changed/v.jsonl @changed/big.json");
+    }
+
+    [Fact]
+    public void A_signer_who_lies_about_a_vector_is_caught_by_a_replay_only()
+    {
+        string model = SealedVectors("lie");
+        ReceiptSigningKey key = ReceiptFile.ReadSigningKey(File.ReadAllText(_w.In("keys/signing-key.json")));
+        VectorReceipt honest = VectorReceiptFile.Read(File.ReadAllText(_w.In("lie/r.json"))).Receipt;
+        (string id, int tokens, int[] vector) = ReadVectors("lie/v.jsonl")[1];
+        vector[0]++;
+        string[] lines = File.ReadAllLines(_w.In("lie/v.jsonl"));
+        lines[1] = JsonSerializer.Serialize(new { id, tokens, vector });
+        File.WriteAllLines(_w.In("lie/v.jsonl"), lines);
+        void Seal(Func<VectorEntry, VectorEntry> change, int maxTokens = 0) => File.WriteAllText(_w.In("lie/r.json"), VectorReceiptFile.Write(key.Seal(
+            honest with { MaxTokens = maxTokens, Texts = [.. honest.Texts.Select((e, i) => i == 1 ? change(e with { VectorSha256 = VectorReceiptFormat.NumbersSha256(vector) }) : e)] })));
+        const string files = "--vectors @lie/v.jsonl @lie/r.json";
+        Seal(e => e);
+        _w.Ok($"{VerifyVectors}--replay none --texts @lie/t.jsonl {files}");
+        Fails(1, "replay: 1 of 5 recomputed vector(s) differ from the receipt's; the first is vector 2", $"{VerifyVectors}{model} {files}");
+        Seal(e => e with { TokensSha256 = new byte[32] });
+        Fails(1, "tokens: text 2 gives other tokens than the receipt's", $"{VerifyVectors}{model} {files}");
+        // A limit that the text of 61 tokens wasn't cut to can't even be sealed; one that cut nothing away can, and changes nothing.
+        Seal(e => e, maxTokens: 61);
+        Fails(1, "the first is vector 2", $"{VerifyVectors}{model} {files}");
+    }
+
+    [Theory]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vector\":[1],\"text\":\"Hi\"}", "line 1: it must be a JSON object with \"id\", \"tokens\" and \"vector\"")]
+    [InlineData("{\"id\":\"text\",\"vector\":[1]}", "line 1: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vectors\":[1]}", "line 1: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vector\":[1.5]}", "line 1: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vector\":[2147483648]}", "line 1: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vector\":[\"1\"]}", "line 1: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":\"4\",\"vector\":[1]}", "line 1: it must be")]
+    [InlineData("{\"id\":7,\"tokens\":4,\"vector\":[1]}", "line 1: it must be")]
+    [InlineData("\n[]", "line 2: it must be")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,\"vector\":[1],\"vector\":[2]}", "line 1: this is not a JSON object on one line")]
+    [InlineData("{\"id\":\"text\",\"tokens\":4,", "line 1: this is not a JSON object on one line")]
+    [InlineData("{\"id\":\"\\ud800\",\"tokens\":4,\"vector\":[1]}", "line 1: a string isn't valid Unicode")]
+    [InlineData("", "there are 0 vectors; the receipt has 1")]
+    public void A_broken_file_of_vectors_fails(string content, string message)
+    {
+        string name = Path.GetRandomFileName();
+        _w.Ok($"embed --synthetic --text Hi --out @{name}.jsonl --key @keys/signing-key.json --receipt @{name}.json");
+        File.WriteAllText(_w.In(name), content);
+        Fails(1, message, $"{VerifyVectors}--replay none --vectors @{name} @{name}.json");
+    }
+
+    [Fact]
+    public void Vectors_may_be_spaced_differently_but_not_hold_a_line_without_end()
+    {
+        const string check = VerifyVectors + "--replay none --vectors @spaced.jsonl @spaced.json";
+        _w.Ok("embed --synthetic --text Hi --out @spaced.jsonl --key @keys/signing-key.json --receipt @spaced.json");
+        string line = File.ReadAllText(_w.In("spaced.jsonl")).TrimEnd();
+        // A byte order mark, Windows line ends, empty lines, other spacing and no line end at the end.
+        File.WriteAllText(_w.In("spaced.jsonl"), "\uFEFF\r\n \r\n" + line.Replace(",", " , ") + "\r\n\r\n\t");
+        _w.Ok(check);
+        File.WriteAllText(_w.In("spaced.jsonl"), "\uFEFF" + line);
+        _w.Ok(check);
+        using (FileStream f = File.Create(_w.In("spaced.jsonl"))) f.SetLength((16 << 20) + 1);
+        Fails(1, "line 1: it is too long", check);
+    }
+
+    [Fact]
+    public void A_receipt_for_vectors_can_have_a_timestamp()
+    {
+        const string check = VerifyVectors + "--replay none --vectors @dated.jsonl --timestamps @dated.json.ots --blocks @dated.txt @dated.json";
+        _w.Ok("embed --synthetic --text Hi --out @dated.jsonl --key @keys/signing-key.json --receipt @dated.json");
+        // A block made here, at the lowest difficulty, with the receipt's hash where its transactions' would be.
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(_w.In("dated.json"))), header = new byte[BitcoinHeader.Size];
+        hash.CopyTo(header, 36);
+        BitConverter.GetBytes(1798675200).CopyTo(header, 68); // 2026-12-31 00:00 UTC
+        BitConverter.GetBytes(0x207fffff).CopyTo(header, 72);
+        while (!new BitcoinHeader(header).HasWork(0)) header[76]++;
+        var root = new OtsNode(hash);
+        root.Add(OtsAttestation.Bitcoin(1000));
+        File.WriteAllBytes(_w.In("dated.json.ots"), new OtsProof(root).ToArray());
+        File.WriteAllText(_w.In("dated.txt"), $"1000 {Convert.ToHexStringLower(header)}\n");
+        Assert.Contains("it existed by 2026-12-31 00:00 UTC", _w.Ok(check.Replace("--blocks", "--min-difficulty 0 --blocks")));
+        Fails(1, "The vectors passed, but 1 timestamp check(s) FAILED", check);
+    }
+
+    [Fact]
+    public void Neither_file_of_vectors_and_receipt_is_overwritten_without_force()
+    {
+        const string embed = "embed --synthetic --text Hi --key @keys/signing-key.json ";
+        File.WriteAllText(_w.In("kept.json"), "old");
+        Fails(2, "kept.json already exists", embed + "--out @new.jsonl --receipt @kept.json");
+        Fails(2, "kept.json already exists", embed + "--out @kept.json --receipt @new.jsonl");
+        Fails(2, "--out and --receipt name the same file", embed + "--out @new.jsonl --receipt @keys/../new.jsonl");
+        Fails(2, "--out and --receipt name the same file", embed + "--out @kept.json --receipt @kept.json --force");
+        Fails(2, "missing.json", embed.Replace("signing-key", "missing") + "--out @new.jsonl --receipt @new.json");
+        Assert.Equal("old", File.ReadAllText(_w.In("kept.json")));
+        Assert.False(File.Exists(_w.In("new.jsonl")));
+        _w.Ok(embed + "--out @new.jsonl --receipt @kept.json --force");
+        _w.Ok(VerifyVectors + "--synthetic --text Hi --vectors @new.jsonl @kept.json");
     }
 
     /// <summary>Each command that writes a file, without the file.</summary>
@@ -620,6 +800,24 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     [InlineData("A text is needed", "embed --synthetic --out @x.json")]
     [InlineData("--texts and --text can't be used together", "embed --synthetic --text Hi --texts @t.jsonl --out @x.json")]
     [InlineData("--max-tokens is from 1", "embed --synthetic --text Hi --max-tokens 0 --out @x.json")]
+    [InlineData("--key needs --receipt", "embed --synthetic --text Hi --out @x.json --key @keys/signing-key.json")]
+    [InlineData("--password-env needs --receipt", "embed --synthetic --text Hi --out @x.json --password-env X")]
+    [InlineData("--key is required", "embed --synthetic --text Hi --out @x.json --receipt @y.json")]
+    [InlineData("takes one receipt file", "verify-vectors " + Trust + " --replay none --vectors @v.jsonl")]
+    [InlineData("takes one receipt file", "verify-vectors " + Trust + " --replay none --vectors @v.jsonl @r.json @r2.json")]
+    [InlineData("--trust is required", "verify-vectors --replay none --vectors @v.jsonl @r.json")]
+    [InlineData("--vectors is required", "verify-vectors " + Trust + " --replay none @r.json")]
+    [InlineData("or check only the signatures and the files with --replay none", "verify-vectors " + Trust + " --text Hi --vectors @v.jsonl @r.json")]
+    [InlineData("A replay needs the texts", "verify-vectors " + Trust + " --synthetic --vectors @v.jsonl @r.json")]
+    [InlineData("--config is required", "verify-vectors " + Trust + " " + Files + " --text Hi --vectors @v.jsonl @r.json")]
+    [InlineData("--texts and --text can't be used together", "verify-vectors " + Trust + " --replay none --text Hi --texts @t.jsonl --vectors @v.jsonl @r.json")]
+    [InlineData("--synthetic needs a replay", "verify-vectors " + Trust + " --replay none --synthetic --vectors @v.jsonl @r.json")]
+    [InlineData("--threads needs a replay", "verify-vectors " + Trust + " --replay none --threads 2 --vectors @v.jsonl @r.json")]
+    [InlineData("--spot-texts needs --replay spot", "verify-vectors " + Trust + " --synthetic --text Hi --spot-texts 3 --vectors @v.jsonl @r.json")]
+    [InlineData("--spot-texts is from 1", "verify-vectors " + Trust + " --synthetic --text Hi --replay spot --spot-texts 0 --vectors @v.jsonl @r.json")]
+    [InlineData("--replay is full, spot or none", "verify-vectors " + Trust + " --replay steps --vectors @v.jsonl @r.json")]
+    [InlineData("--timestamps needs --blocks", "verify-vectors " + Trust + " --replay none --timestamps @x.ots --vectors @v.jsonl @r.json")]
+    [InlineData("Unknown option --activations for verify-vectors", "verify-vectors " + Trust + " --activations 8 --vectors @v.jsonl @r.json")]
     [InlineData("Unknown option --manifest for embed", "embed --text Hi --out @x.json " + Tiles)]
     [InlineData("Unknown option --force for keygen", "keygen --out @keys --force")]
     [InlineData("Unknown option --force for stamp", "stamp --force @file.receipt.json")]

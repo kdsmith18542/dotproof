@@ -61,6 +61,36 @@ public class EmbedderTests
     }
 
     [Fact]
+    public void Many_texts_give_the_vectors_they_give_alone_whatever_the_threads()
+    {
+        int[][] texts = [[9, 8, 7], Tokens, [1], Tokens[..30], [3, 4]];
+        int[][] alone = [.. texts.Select(t => new Embedder(SyntheticQwen3.Model, 80).Embed(t))];
+        foreach (int threads in new[] { 1, 2, 5, 11 })
+        {
+            var all = new int[texts.Length][];
+            Embedder.EmbedAll(SyntheticQwen3.Model, texts, (i, v) => { Assert.Null(all[i]); all[i] = v; }, Int8MatMul.SupportedPaths().Last(), threads);
+            Assert.Equal(alone, all);
+        }
+        Embedder.EmbedAll(SyntheticQwen3.Model, [], (_, _) => Assert.Fail("There are no texts."));
+        Assert.ThrowsAny<ArgumentException>(() => Embedder.EmbedAll(SyntheticQwen3.Model, [[1], []], (_, _) => { }, maxThreads: 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Embedder.EmbedAll(SyntheticQwen3.Model, texts, (_, _) => { }, maxThreads: 0));
+    }
+
+    [Fact]
+    public void Cutting_a_text_keeps_the_tokens_that_end_it()
+    {
+        int[] tokens = [1, 2, 3, 4, 98, 99];
+        Assert.Equal(tokens, Embedder.Cut(tokens, 0, 2));
+        Assert.Equal(tokens, Embedder.Cut(tokens, 6, 2));
+        Assert.Equal([1, 2, 3, 98, 99], Embedder.Cut(tokens, 5, 2));
+        Assert.Equal([1, 98, 99], Embedder.Cut(tokens, 3, 2));
+        Assert.Equal([1, 2, 3], Embedder.Cut(tokens, 3, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Embedder.Cut(tokens, 2, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Embedder.Cut(tokens, -1, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Embedder.Cut(tokens, 3, -1));
+    }
+
+    [Fact]
     public void A_file_without_the_model_prefix_gives_the_same_model()
     {
         ModelConfig config = HuggingFaceLlama.ParseConfig(Encoding.UTF8.GetBytes(SyntheticQwen3.Config)).Config;

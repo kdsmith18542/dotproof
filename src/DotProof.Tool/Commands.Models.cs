@@ -21,6 +21,10 @@ internal sealed partial class Commands
     {
         public static FileModel Llama2C(IReadOnlyList<ReceiptModel> known, Tokenizer tokenizer) => new(known, TextCodec.Of(tokenizer), Model.StopTokens.Llama2C);
 
+        /// <summary>The model a receipt names, or the first one if it names none of them, in the arithmetic that the receipt names. An unknown name is refused when the receipt is checked.</summary>
+        public ReceiptModel For(byte[] modelSha256, string arithmetic) =>
+            (Known.FirstOrDefault(m => m.ModelSha256.AsSpan().SequenceEqual(modelSha256)) ?? Known[0]).WithActivationBits(ModelSettings.ActivationBitsOf(arithmetic));
+
         /// <summary>The model to record or tile: the first known one, with the --activations given or else its own kind's default.</summary>
         public ReceiptModel Chosen(CommandLine options) => Known[0].WithActivationBits(options.ActivationBits(Known[0].Model.Config.Settings.ActivationBits));
     }

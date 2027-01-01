@@ -162,19 +162,10 @@ public static class ReleaseVerifier
 
     private static List<VerifyCheck> CheckSeal(SealedRelease release, IReadOnlyList<ReceiptPublicKey> trusted)
     {
-        var checks = new List<VerifyCheck>();
         byte[] hash;
         try { hash = ReleaseFormat.Hash(release.Release); }
         catch (ArgumentException e) { return [new VerifyCheck("release", false, e.Message)]; }
-        ReceiptSeal seal = release.Seal;
-        string key = seal.PublicKey.KeyIdHex[..16];
-        bool known = trusted.Any(k => k.SameKey(seal.PublicKey));
-        checks.Add(new("trusted key", known, known ? $"key {key}" : $"key {key} is not one of the {trusted.Count} trusted key(s)"));
-        bool mlDsa = Try(() => seal.MlDsa65Valid(SealDomain.Release, hash));
-        checks.Add(new("ML-DSA-65 signature", mlDsa, mlDsa ? "valid" : "INVALID for this release and key"));
-        bool ed = Try(() => seal.Ed25519Valid(SealDomain.Release, hash));
-        checks.Add(new("Ed25519 signature", ed, ed ? "valid" : "INVALID for this release and key"));
-        return checks;
+        return release.Seal.Check(SealDomain.Release, hash, trusted, "release");
     }
 
     private static void CheckPackage(ReleaseStatement release, byte[] file, List<VerifyCheck> checks)
@@ -208,13 +199,5 @@ public static class ReleaseVerifier
         ];
         const int shown = 5;
         return found.Length == 0 ? null : string.Join("; ", found.Take(shown)) + (found.Length > shown ? $"; and {found.Length - shown} more" : "");
-    }
-
-    // A malformed key or signature makes the libraries throw; that is a failed check, not a crash.
-    private static bool Try(Func<bool> check)
-    {
-        try { return check(); }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException
-            or Org.BouncyCastle.Crypto.CryptoException or IndexOutOfRangeException) { return false; }
     }
 }

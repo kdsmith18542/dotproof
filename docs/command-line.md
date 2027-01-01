@@ -11,7 +11,8 @@ dotproof COMMAND [options]
 | [`keygen`](#keygen) | create a signing key and its public key |
 | [`record`](#record) | run a model and write a signed receipt |
 | [`verify`](#verify) | check receipts by running the model again |
-| [`embed`](#embed) | turn texts into vectors for search |
+| [`embed`](#embed) | turn texts into vectors for search, with a signed receipt if you want one |
+| [`verify-vectors`](#verify-vectors) | check vectors against their receipt by making them again |
 | [`rotate`](#rotate) | hand trust from one signing key to another |
 | [`revoke`](#revoke) | write a signed list of keys that must no longer be trusted |
 | [`link`](#link) | state that one receipt follows another |
@@ -32,7 +33,7 @@ dotproof COMMAND [options]
 - Lists such as `F1,F2` are separated by commas without spaces.
 - `--path` picks a CPU path by name: `Scalar`, `Avx2`, `AvxVnni`, `Avx512Vnni`, `AdvSimd` or `ArmDot`. By default `dotproof` picks a vector path when the machine has one. Every path gives the same result.
 - `record`, `embed`, `rotate`, `revoke`, `link`, `tiles` and `seal-release` don't overwrite an existing output file: they stop with exit code 2 before they do anything. Add `--force` to overwrite it. `keygen` and `stamp` never overwrite a file, so they have no `--force`.
-- A receipt, manifest, file of texts or NuGet package can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract, run or release seal up to 16 MiB. The files in a package can be up to 1 GiB together. Larger files are refused.
+- A receipt, manifest, file of texts or NuGet package can be up to 128 MiB, a timestamp proof up to 1 MiB, and a key, rotation, revocation list, link, contract, run or release seal up to 16 MiB. The files in a package can be up to 1 GiB together. Larger files are refused. A file of vectors can have any size, with up to 16 MiB on a line.
 - `--threads` defaults to 1. The thread count never changes a result.
 
 ### Exit codes
@@ -47,7 +48,7 @@ An option that is unknown, repeated or without its value gives code 2. So does o
 
 ## Choosing a model
 
-`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but `--manifest`, and [`embed`](#embed) only a Hugging Face model or `--synthetic`.
+`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but `--manifest`. [`embed`](#embed) and [`verify-vectors`](#verify-vectors) take only a Hugging Face model or `--synthetic`, and `verify-vectors --replay none` takes none.
 
 | Options | Model |
 | --- | --- |
@@ -165,12 +166,18 @@ dotproof embed --model model.safetensors --config config.json --tokenizer tokeni
 dotproof embed --model model.safetensors --config config.json --tokenizer tokenizer.json \
   --text $'Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:how do I check a signature' \
   --out query.jsonl
+
+# With a signed receipt for the vectors
+dotproof embed --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --max-tokens 2048 --threads 4 --out vectors.jsonl \
+  --key keys/signing-key.json --receipt vectors.receipt.json
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `--out FILE` | the file to write |
-| `--force` | overwrite it if it already exists |
+| `--receipt FILE`, `--key FILE` | also write a [receipt for the vectors](receipts.md#receipts-for-vectors), sealed with this signing key |
+| `--force` | overwrite the vectors and the receipt if they already exist |
 | `--texts FILE` or `--text TEXT` | the texts, or a single one; ids must be different, and other fields are ignored |
 | `--max-tokens N` | cut longer texts to N tokens, keeping the token that ends them; without it, a text that is too long for the model is an error |
 | `--activations 8\|16` | [activation rounding](arithmetic.md#activation-rounding) (default: 16 for Hugging Face models, otherwise 8) |
@@ -183,9 +190,47 @@ The output has a line for each text, in the same order:
 ```
 
 - **Numbers.** The vector holds the model's values times 65536, as whole numbers. It isn't scaled to length 1, so compare vectors by cosine similarity.
-- **Checking.** The same model files, texts and options give the same file, byte for byte, on every machine. `embed` prints its SHA-256, so run the command again and compare. Receipts don't cover vectors.
+- **Checking.** The same model files, texts and options give the same file, byte for byte, on every machine. `embed` prints its SHA-256, so you can run the command again and compare. To let others check your vectors, write a receipt and give them that, the vectors, the texts and your public key. They run [`verify-vectors`](#verify-vectors).
 - **Comparing.** Only compare vectors made with the same model and the same `--activations`. `embed` prints the integer model's hash, which covers both.
 - **Memory.** Besides the model, each thread needs room for its longest text. With Qwen3-Embedding-0.6B that is about 0.5 GB for 2,048 tokens, so set `--max-tokens` if some texts are very long.
+- **Many texts.** A receipt takes about 350 bytes for each text, so one can cover roughly 300,000. `embed --receipt` refuses more before it runs the model. Split them into several files.
+
+## verify-vectors
+
+Checks a file of vectors against its receipt. See [Receipts for vectors](receipts.md#receipts-for-vectors).
+
+```sh
+# Recompute every vector
+dotproof verify-vectors --trust keys/public-key.json \
+  --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --vectors vectors.jsonl --threads 4 vectors.receipt.json
+
+# Recompute 50 random ones
+dotproof verify-vectors --trust keys/public-key.json \
+  --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --texts passages.jsonl --vectors vectors.jsonl --replay spot --spot-texts 50 vectors.receipt.json
+
+# Check only the signatures, and that the vectors are the receipt's
+dotproof verify-vectors --trust keys/public-key.json --replay none --vectors vectors.jsonl vectors.receipt.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--trust FILE` | the signer's public key |
+| `--vectors FILE` | the vectors: all of the receipt's, in the same order |
+| `--texts FILE` or `--text TEXT` | the texts, as `embed` got them; optional with `--replay none`, which then checks them too |
+| `--replay full\|spot\|none` | how much to recompute (default: `full`); `spot` picks random vectors |
+| `--spot-texts N` | with `--replay spot`, how many vectors to recompute (default: 20) |
+| `--spot-seed N` | with `--replay spot`, the seed that picks them (default: random) |
+| `--rotations F1,F2`, `--revocations F1,F2` | [key rotations](keys.md#key-rotation) and [revocation lists](keys.md#revocation), as for [`verify`](#verify) |
+| `--timestamps FILE`, `--blocks FILE` | a [timestamp proof](receipts.md#timestamps) for the receipt and the block headers to check it against |
+| `--min-difficulty N` | the least Bitcoin difficulty a block header must show (default: 10 trillion) |
+| `--path P`, `--threads N` | the CPU path and the number of threads |
+| `--verbose` | list every check, not only the failures |
+
+- **Order of the checks.** The signatures, the vectors and the texts are checked first. The model is loaded only if they pass, so a wrong file fails quickly.
+- **Settings.** The receipt says which `--max-tokens` and `--activations` were used, so they aren't options here.
+- **Spacing.** The lines of the vector file may be spaced differently from what `embed` writes. A line with any other field than `id`, `tokens` and `vector` fails, because the receipt says nothing about it.
 
 ## rotate
 
