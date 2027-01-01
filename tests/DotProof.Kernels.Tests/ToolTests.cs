@@ -377,6 +377,36 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
         Assert.True(File.Exists(_w.In("nothing.json")));
     }
 
+    // tests/tool-test.sh has the case of a link in the current directory, which these tests can't change.
+    [Fact]
+    public void Force_writes_where_a_relative_symbolic_link_leads()
+    {
+        if (OperatingSystem.IsWindows()) return; // links need a privilege there
+        const string rotate = "rotate --old-key @keys/signing-key.json --new-key @other/signing-key.json --force --out ";
+        // near/door is a link to far/away/room, so near/door/out.json -> ../real.json means far/away/real.json, not near/real.json.
+        string root = Directory.CreateDirectory(_w.In("links")).FullName, room = Path.Combine(root, "far", "away", "room");
+        Directory.CreateDirectory(room);
+        string near = Directory.CreateDirectory(Path.Combine(root, "near")).FullName, door = Path.Combine(near, "door");
+        string real = Path.Combine(root, "far", "away", "real.json"), wrong = Path.Combine(near, "real.json");
+        Directory.CreateSymbolicLink(door, "../far/away/room");
+        File.CreateSymbolicLink(Path.Combine(room, "out.json"), "second.json");
+        File.CreateSymbolicLink(Path.Combine(room, "second.json"), "../real.json");
+        foreach (string old in new[] { "old", "" })
+        {
+            File.WriteAllText(real, old);
+            File.WriteAllText(wrong, "precious");
+            _w.Ok(rotate + Path.Combine(door, "out.json"));
+            Assert.Contains("\"format\"", File.ReadAllText(real));
+            Assert.Equal("precious", File.ReadAllText(wrong));
+        }
+        Assert.Equal("second.json", new FileInfo(Path.Combine(room, "out.json")).LinkTarget);
+        Assert.Equal("../real.json", new FileInfo(Path.Combine(room, "second.json")).LinkTarget);
+
+        string loop = Path.Combine(root, "loop.json");
+        File.CreateSymbolicLink(loop, "loop.json");
+        Fails(2, "too many symbolic links", rotate + loop);
+    }
+
     [Fact]
     public void A_directory_of_tiles_can_be_used_again()
     {

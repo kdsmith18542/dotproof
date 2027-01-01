@@ -27,7 +27,7 @@ internal sealed partial class Commands
     // Writes a file that may be there already. A symbolic link stays, and the file it leads to is replaced.
     private static void Replace(string file, byte[] content)
     {
-        string target = new FileInfo(file).LinkTarget is null ? file : File.ResolveLinkTarget(file, returnFinalTarget: true)!.FullName;
+        string target = FollowLinks(file);
         // An empty file has no contents to lose, and devices such as /dev/null, which must not be replaced, count as empty too.
         if (new FileInfo(target) is not { Exists: true, Length: > 0 }) { File.WriteAllBytes(target, content); return; }
 
@@ -46,6 +46,31 @@ internal sealed partial class Commands
             File.Delete(part);
             throw;
         }
+    }
+
+    // The file that opening this one leads to. On Unix, File.ResolveLinkTarget gives another one in two cases: it looks for a
+    // relative target from / if the link is given by its bare name, and it drops "name/.." even if name is a link to a
+    // directory elsewhere. So this follows every part of the path in turn, as the system does.
+    private static string FollowLinks(string file)
+    {
+        if (new FileInfo(file).LinkTarget is null) return file;
+        string path = Path.GetFullPath(file), at = "/";
+        if (OperatingSystem.IsWindows()) return File.ResolveLinkTarget(path, returnFinalTarget: true)!.FullName;
+        var parts = new Stack<string>(Enumerable.Reverse(path.Split('/')));
+        int links = 0;
+        while (parts.TryPop(out string? part))
+        {
+            if (part is "" or ".") continue;
+            if (part == "..") { at = Path.GetDirectoryName(at) ?? "/"; continue; }
+            string next = Path.Combine(at, part);
+            if (new FileInfo(next).LinkTarget is not { } link) { at = next; continue; }
+            if (++links > 40) throw new IOException($"{file} leads through too many symbolic links.");
+            if (link.StartsWith('/')) at = "/";
+            foreach (string p in Enumerable.Reverse(link.Split('/'))) parts.Push(p);
+        }
+        // The system may refuse a link that can be read, such as another user's in /tmp, so let it open the file by this name too.
+        using (new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write)) { }
+        return File.Exists(at) ? at : throw new IOException($"{file} leads to {at}, which isn't there.");
     }
 
     // Writes a file that must not be there yet, and leaves nothing behind if that fails.

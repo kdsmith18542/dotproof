@@ -78,6 +78,24 @@ echo old > rotation.json
 expect 0 "sealed by both keys" "${rotate[@]}" --force
 if grep -qx old rotation.json; then echo "FAIL: --force didn't overwrite the file."; exit 1; fi
 
+# A symbolic link with a relative target, given by its bare name. Without the right to make links, Windows makes a copy instead.
+echo old > linked.json
+ln -s linked.json link.json
+if [ -L link.json ]; then
+  expect 0 "sealed by both keys" "${rotate[@]/%rotation.json/link.json}" --force
+  if [ ! -L link.json ] || grep -qx old linked.json; then echo "FAIL: --force didn't write where the link leads."; exit 1; fi
+fi
+
+# Linux refuses to follow another user's link in a shared folder such as /tmp, and so must --force. Making one needs root, so only CI does.
+if [ -n "${CI:-}" ] && [ "$(cat /proc/sys/fs/protected_symlinks 2> /dev/null)" = 1 ] && [ "$(id -u)" -ne 0 ] && sudo -n true 2> /dev/null; then
+  mkdir -m 1777 shared
+  echo precious > mine.json
+  sudo -n ln -s "$PWD/mine.json" shared/planted.json
+  sudo -n chown -h nobody shared/planted.json
+  expect 2 "denied" "${rotate[@]/%rotation.json/shared/planted.json}" --force
+  if ! grep -qx precious mine.json; then echo "FAIL: --force followed another user's link."; exit 1; fi
+fi
+
 # Options that don't fit together.
 expect 2 "No model is given" verify --trust keys/public-key.json synthetic.receipt.json
 expect 2 "--memory needs --manifest" verify --trust keys/public-key.json --synthetic --memory 1g synthetic.receipt.json
