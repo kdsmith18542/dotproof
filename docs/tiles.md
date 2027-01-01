@@ -20,6 +20,25 @@ dotproof verify --trust keys/public-key.json \
 
 With 4 KiB tiles, this stories260K run needs at least about 166,000 bytes, streaming every layer.
 
+## Hugging Face models
+
+Give `tiles` the model's weights, `config.json` and `tokenizer.json`. Later commands need only the manifest, the tiles and, for a prompt written as text, the same `tokenizer.json`. With [SmolLM2-135M](models.md#smollm2-135m):
+
+```sh
+dotproof tiles --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --key keys/signing-key.json --manifest smollm2.manifest.json --out smollm2-tiles
+
+dotproof record --key keys/signing-key.json \
+  --manifest smollm2.manifest.json --tiles smollm2-tiles --tokenizer tokenizer.json \
+  --prompt "Gravity is" --steps 64 --memory 64m --out gravity.receipt.json
+dotproof verify --trust keys/public-key.json \
+  --manifest smollm2.manifest.json --tiles smollm2-tiles --memory 64m gravity.receipt.json
+```
+
+- **Smallest budget.** The embedding, and the output matrix if the model doesn't share it, always stay in memory. The run above needs at least about 36.2 MB, instead of the 135 MB of the whole int8 model. As [below](#the-planner), that counts DotProof's own arrays. In one test, the whole process used about 150 MB with that budget and 300 MB with the model's files.
+- **Splitting.** `tiles` needs memory for the whole int8 model, about one byte per parameter. Only running it from tiles needs less.
+- **Settings.** The manifest fixes 16-bit activations unless you pass `--activations 8`, and keeps the stop tokens from `config.json`.
+
 ## Tiles
 
 Each tile holds at most a chosen number of bytes, 256 KiB by default. A row of weights is never split, so a tile can be larger when a single row is. A tile's id is the SHA-256 of its bytes, and every tile is checked against its id and length when it is read. A store can lose or damage a tile but can't replace it.

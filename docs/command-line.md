@@ -46,7 +46,7 @@ An option that is unknown, repeated or without its value gives code 2. So does o
 
 ## Choosing a model
 
-`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but the Hugging Face models and `--manifest`.
+`record` and `verify` need exactly one of these. `verify --replay none` runs no model, so it takes none. `tiles` takes all but `--manifest`.
 
 | Options | Model |
 | --- | --- |
@@ -200,7 +200,13 @@ Splits a model into tiles and, with `--key`, writes a signed manifest.
 ```sh
 dotproof tiles --model-dir models --tile-bytes 4096 \
   --key keys/signing-key.json --manifest story.manifest.json --out tiles
+
+# A Hugging Face model
+dotproof tiles --model model.safetensors --config config.json --tokenizer tokenizer.json \
+  --key keys/signing-key.json --manifest model.manifest.json --out model-tiles
 ```
+
+The manifest also keeps the model's own [stop tokens](models.md#stop-tokens). The whole int8 model must fit in memory while it is split.
 
 | Option | Meaning |
 | --- | --- |
@@ -208,7 +214,7 @@ dotproof tiles --model-dir models --tile-bytes 4096 \
 | `--tile-bytes N` | the largest tile, in bytes, from 64 to 67108864 (default: 262144) |
 | `--key FILE`, `--manifest FILE` | the signing key and the manifest to write |
 | `--force` | overwrite the manifest if it already exists; a directory of tiles can be used again without it |
-| `--activations 8\|16` | the activation rounding the manifest fixes for every run (default: 8) |
+| `--activations 8\|16` | the activation rounding the manifest fixes for every run (default: 16 for Hugging Face models, otherwise 8) |
 
 ## plan
 
@@ -226,7 +232,7 @@ dotproof plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memo
 | `--memory BYTES` | the memory budget |
 | `--max-macs N` | the most multiply-adds the run may do |
 | `--sampling` | plan for a temperature above 0 |
-| `--threads N` | the number of threads |
+| `--threads N` | the number of threads (default: 1); each needs a little memory, so give the same as for the run |
 
 ## verify-manifest
 

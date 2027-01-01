@@ -46,7 +46,7 @@ internal sealed partial class Commands
         {
             (SealedManifest manifest, store) = OpenTiledModel(ResolveTrust(Given("--trust") ? TrustedKey() : key.PublicKey));
             ModelManifest m = manifest.Manifest;
-            Tokenizer? tokenizer = TiledTokenizer(m);
+            TextCodec? tokenizer = TiledTokenizer(m);
             int[] prompt = Prompt(text => tokenizer!.Encode(text));
             var run = new RunShape(prompt.Length, steps, temperature > 0, threads);
             BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(MemoryBudget()));
@@ -56,15 +56,14 @@ internal sealed partial class Commands
             chain = Recorder.Record(model, prompt, steps, temperature, seed, Stops(m.StopTokens), path, threads, plan.PrefillChunk);
             var weights = (TiledWeights)model.Model;
             _out.WriteLine($"Read {weights.TilesRead} tiles ({weights.BytesRead} bytes, with one pass to hash the integer model); streamed layers loaded {weights.LayerLoads} times");
-            decode = tokenizer is null ? null : (previous, tokens) => tokenizer.Decode(previous, tokens.Where(t => t != Tokenizer.Bos));
+            decode = tokenizer?.Decode;
         }
         else
         {
-            int bits = _options.ActivationBits(0);
+            _options.ActivationBits(8); // refuses a wrong value before anything is read
             FileModel source = OpenFileModel();
-            ReceiptModel model = bits == 0 ? source.Known[0] : source.Known[0].WithActivationBits(bits);
-            chain = Recorder.Record(model, Prompt(source.Encode), steps, temperature, seed, Stops(source.StopTokens), path, threads);
-            decode = source.Decode;
+            chain = Recorder.Record(source.Chosen(_options), Prompt(source.Text.Encode), steps, temperature, seed, Stops(source.StopTokens), path, threads);
+            decode = source.Text.Decode;
         }
         WriteOutput(output, ReceiptFile.Write(key.Seal(chain)));
         ReceiptHeader h = chain.Header;

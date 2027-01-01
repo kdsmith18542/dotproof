@@ -15,10 +15,11 @@ internal sealed partial class Commands
         // Only the manifest is protected: a tile's name is its hash, so a directory can be used again.
         string? output = Given("--manifest") ? Output("--manifest", "the manifest file to write") : null;
         int tileBytes = (int)Number("--tile-bytes", TileLayout.DefaultTileBytes, TileLayout.MinTileBytes, TileLayout.MaxTileBytes);
-        int bits = _options.ActivationBits(8);
+        _options.ActivationBits(8); // refuses a wrong value before anything is read
         ReceiptSigningKey? key = Given("--key") ? SigningKey() : null;
-        ReceiptModel source = OpenFileModel().Known[0].WithActivationBits(bits);
-        ModelManifest m = ModelManifest.Build((QuantizedModel)source.Model, source.ModelSha256, source.TokenizerSha256, new DirectoryTileStore(dir), tileBytes);
+        FileModel source = OpenFileModel();
+        ReceiptModel model = source.Chosen(_options);
+        ModelManifest m = ModelManifest.Build((QuantizedModel)model.Model, model.ModelSha256, model.TokenizerSha256, new DirectoryTileStore(dir), tileBytes, source.StopTokens);
         _out.WriteLine($"{m.Tensors.Sum(t => t.Tiles.Count)} tiles of up to {m.TileBytes} bytes in {dir}; manifest {ManifestFormat.HashHex(m)}");
         if (key is not null && output is not null)
         {

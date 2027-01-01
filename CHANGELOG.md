@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- `dotproof tiles` splits Hugging Face models too, with `--config`, so they can run within a memory budget from the command line. `record --manifest` reads their `tokenizer.json`. See [Hugging Face models](https://github.com/kdsmith18542/dotproof/blob/main/docs/tiles.md#hugging-face-models).
+
 ## 0.1.0-preview.4
 
 The first signed release, commands to sign and check NuGet packages, and exact vectors for search.
