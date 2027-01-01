@@ -212,6 +212,34 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     }
 
     [Theory]
+    [InlineData("model.safetensors", "tokenizer", "")]
+    [InlineData("model.safetensors", "llama3", "")]
+    [InlineData("model.safetensors", "llama2", "")]
+    [InlineData("model.safetensors", "tokenizer", " --activations 8")]
+    [InlineData("model.safetensors.index.json", "tokenizer", "")]
+    public void A_hugging_face_model_runs_the_same_from_tiles(string weights, string tokenizer, string activations)
+    {
+        string name = "hf-" + Path.GetRandomFileName(), files = $"--model @{weights} --config @config.json --tokenizer @{tokenizer}.json";
+        string tiled = $"--manifest @{name}.manifest.json --tiles @{name}", key = "--key @keys/signing-key.json";
+        _w.Ok($"tiles --out @{name} {files}{activations} --tile-bytes 1024 {key} --manifest @{name}.manifest.json");
+        _w.Ok($"verify-manifest {Trust} --tiles @{name} @{name}.manifest.json");
+        ModelManifest m = ManifestFile.Read(File.ReadAllText(_w.In(name + ".manifest.json"))).Manifest;
+        Assert.Equal(activations == "" ? 16 : 8, m.Config.Settings.ActivationBits);
+        Assert.Equal([0, 2], m.StopTokens); // from config.json
+
+        long memory = BudgetPlanner.Plan(m, new RunShape(8, 6), new Budget(long.MaxValue)).MinimumBytes;
+        string budget = $"--memory {memory}", run = $"{key} --prompt word --steps 6";
+        string fromFiles = _w.Ok($"record {run} {files}{activations} --out @{name}.1.json");
+        string fromTiles = _w.Ok($"record {run} {tiled} {budget} --tokenizer @{tokenizer}.json --out @{name}.2.json");
+        // The same head, and the same text printed.
+        string Result(string output) => Regex.Match(output, @"\d+ steps, stopped at.*(?=^Wrote )", RegexOptions.Singleline | RegexOptions.Multiline).Value;
+        Assert.NotEmpty(Result(fromFiles));
+        Assert.Equal(Result(fromFiles), Result(fromTiles));
+        foreach (string model in new[] { files, $"{tiled} {budget}" }) _w.Ok($"verify {Trust} {model} @{name}.1.json @{name}.2.json");
+        Fails(2, "is not the tokenizer the manifest names", $"record {run} {tiled} --tokenizer @tok.bin --out @x.json");
+    }
+
+    [Theory]
     [InlineData("trusted key", "--trust @other/public-key.json " + Files + " @file.receipt.json")]
     [InlineData("trusted key", "--trust @other/public-key.json --replay none @file.receipt.json")]
     [InlineData("the manifest is not trusted", "--trust @other/public-key.json " + Tiles + " @file.receipt.json")]
@@ -467,7 +495,9 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     [InlineData("--temperature-q16 above 0 needs --seed", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --temperature-q16 65536")]
     [InlineData("--manifest needs --key", "tiles --out @t2 --synthetic --manifest @m2.json")]
     [InlineData("--key needs --manifest", "tiles --out @t2 --synthetic --key @keys/signing-key.json")]
-    [InlineData("Unknown option --config for tiles", "tiles --out @t2 --model @model.safetensors --config @config.json --tokenizer @tokenizer.json")]
+    [InlineData("--config needs --model", "tiles --out @t2 --synthetic --config @config.json")]
+    [InlineData("--tokenizer is required", "tiles --out @t2 --model @model.safetensors --config @config.json")]
+    [InlineData("--activations is 8 or 16", "tiles --out @t2 --synthetic --activations 4")]
     [InlineData("--force needs --manifest", "tiles --out @t2 --synthetic --force")]
     [InlineData("Unknown option --force for keygen", "keygen --out @keys --force")]
     [InlineData("Unknown option --force for stamp", "stamp --force @file.receipt.json")]

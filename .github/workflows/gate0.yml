@@ -683,6 +683,21 @@ jobs:
               --model models/smollm2-135m/model.safetensors --config models/smollm2-135m/config.json \
               --tokenizer models/smollm2-135m/tokenizer.json receipt-smollm2/int$n/smollm2-135m.receipt.json
           done
+      # The pinned run again, from tiles in less memory than the model's 135 MB: the chain must be the one recorded from the file.
+      - name: Split it into tiles and run it within a memory budget
+        run: |
+          gate4() { dotnet run -c Release --project tools/DotProof.Gate4 -- "$@"; }
+          m=models/smollm2-135m
+          gate4 keygen --out keys-smollm2
+          gate4 tiles --model $m/model.safetensors --config $m/config.json --tokenizer $m/tokenizer.json \
+            --key keys-smollm2/signing-key.json --manifest smollm2.manifest.json --out tiles-smollm2
+          gate4 record --key keys-smollm2/signing-key.json --manifest smollm2.manifest.json --tiles tiles-smollm2 --memory 64m \
+            --tokenizer $m/tokenizer.json --prompt "Gravity is" --steps 64 --threads "$(nproc)" --out smollm2-tiled.receipt.json > smollm2-tiled.txt
+          cat smollm2-tiled.txt
+          gate4 verify --trust keys-smollm2/public-key.json --manifest smollm2.manifest.json --tiles tiles-smollm2 --memory 64m \
+            --threads "$(nproc)" smollm2-tiled.receipt.json
+          want=$(grep -o '"head_sha256": "[0-9a-f]*"' tests/DotProof.Kernels.Tests/smollm2-int3-golden.json | cut -d'"' -f4)
+          if ! grep -qF "head $want" smollm2-tiled.txt; then echo "::error::The run from tiles differs from the run from the file."; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smollm2-receipt-${{ matrix.os }}${{ matrix.dotnet && '-net10' }}

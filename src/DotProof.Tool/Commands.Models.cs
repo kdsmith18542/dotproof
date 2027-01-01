@@ -15,12 +15,30 @@ internal sealed partial class Commands
 
     /// <summary>A model read from its files, or a built-in one.</summary>
     /// <param name="Known">The models that receipts may name: one, or every built-in model for --synthetic. The first is the one to record with.</param>
-    /// <param name="Decode">Text of some tokens, given the token before them.</param>
+    /// <param name="Text">The model's tokenizer.</param>
     /// <param name="StopTokens">The tokens the model itself stops at.</param>
-    private sealed record FileModel(IReadOnlyList<ReceiptModel> Known, Func<string, int[]> Encode, Func<int, IEnumerable<int>, string> Decode, IReadOnlyList<int> StopTokens)
+    private sealed record FileModel(IReadOnlyList<ReceiptModel> Known, TextCodec Text, IReadOnlyList<int> StopTokens)
     {
-        public static FileModel Llama2C(IReadOnlyList<ReceiptModel> known, Tokenizer tokenizer) =>
-            new(known, tokenizer.Encode, (previous, tokens) => tokenizer.Decode(previous, tokens.Where(t => t != Tokenizer.Bos)), Model.StopTokens.Llama2C);
+        public static FileModel Llama2C(IReadOnlyList<ReceiptModel> known, Tokenizer tokenizer) => new(known, TextCodec.Of(tokenizer), Model.StopTokens.Llama2C);
+
+        /// <summary>The model to record or tile: the first known one, with the --activations given or else its own kind's default.</summary>
+        public ReceiptModel Chosen(CommandLine options) => Known[0].WithActivationBits(options.ActivationBits(Known[0].Model.Config.Settings.ActivationBits));
+    }
+
+    /// <summary>A tokenizer of either kind.</summary>
+    /// <param name="Decode">Text of some tokens, given the token before them.</param>
+    private sealed record TextCodec(Func<string, int[]> Encode, Func<int, IEnumerable<int>, string> Decode)
+    {
+        public static TextCodec Of(Tokenizer t) => new(t.Encode, (previous, tokens) => t.Decode(previous, tokens.Where(x => x != Tokenizer.Bos)));
+
+        public static TextCodec Of(HuggingFaceTokenizer t) => new(text => t.Encode(text), (_, tokens) => t.Decode(tokens, atStart: false));
+
+        /// <summary>
+        /// Reads a llama2.c tokenizer or a tokenizer.json, whichever the file is. A llama2.c file starts with its longest token's
+        /// length as an int32, which has a zero byte for any length below 2^24. JSON text has none.
+        /// </summary>
+        public static TextCodec Parse(byte[] file, int vocabSize) =>
+            file.AsSpan(0, Math.Min(4, file.Length)).Contains((byte)0) ? Of(Tokenizer.Parse(file, vocabSize)) : Of(HuggingFaceTokenizer.Parse(file, vocabSize));
     }
 
     // Checks that the options name exactly one model and go together, before anything is read.
@@ -53,7 +71,7 @@ internal sealed partial class Commands
             HuggingFaceLlama llama = HuggingFaceLlama.ParseConfig(File.ReadAllBytes(configFile));
             var tokenizer = HuggingFaceTokenizer.Parse(tokenizerFile, llama.Config.VocabSize);
             using ISafetensors weights = ISafetensors.Open(file);
-            return new FileModel([ReceiptModel.FromHuggingFace(weights, llama.Config, tokenizerFile)], text => tokenizer.Encode(text), (_, tokens) => tokenizer.Decode(tokens, atStart: false), llama.StopTokens);
+            return new FileModel([ReceiptModel.FromHuggingFace(weights, llama.Config, tokenizerFile)], TextCodec.Of(tokenizer), llama.StopTokens);
         }
         ReceiptModel model = ReceiptModel.FromFiles(File.ReadAllBytes(file), tokenizerFile);
         return FileModel.Llama2C([model], Tokenizer.Parse(tokenizerFile, model.Model.Config.VocabSize));
@@ -87,11 +105,11 @@ internal sealed partial class Commands
     }
 
     // The tokenizer a manifest names, or null if none is given.
-    private Tokenizer? TiledTokenizer(ModelManifest m)
+    private TextCodec? TiledTokenizer(ModelManifest m)
     {
         if (_options.Value("--tokenizer") is not string file) return null;
         byte[] bytes = File.ReadAllBytes(file);
         if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(m.TokenizerSha256)) throw new InvalidDataException($"{file} is not the tokenizer the manifest names.");
-        return Tokenizer.Parse(bytes, m.Config.VocabSize);
+        return TextCodec.Parse(bytes, m.Config.VocabSize);
     }
 }

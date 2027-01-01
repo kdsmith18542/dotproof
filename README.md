@@ -94,7 +94,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 
 - Models must be Llama-type or dense Qwen3. Of the Qwen3 models, only 0.6B has been tested.
 - Four kinds of Hugging Face tokenizer are supported: SmolLM2's, Llama 2's, Llama 3's and Qwen3's. Scaled rotary embeddings, which Llama 3.1 and later use, aren't.
-- Hugging Face models can't be split into tiles through the command line.
+- Splitting a model into tiles needs memory for the whole int8 model. Running it from them doesn't.
 - Tiles are read from a local directory or from memory. There is no network store.
 - Revocation lists are files you pass to the verifier. DotProof doesn't fetch or expire them.
 
