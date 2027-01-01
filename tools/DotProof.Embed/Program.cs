@@ -133,7 +133,7 @@ static int[][] Run(QuantizedModel model, List<Item> items, IsaPath path, int thr
     var vectors = new int[items.Count][];
     int longest = items.Max(i => i.Tokens.Length);
     threads = Math.Min(threads, items.Count);
-    if (threads == 1)
+    if (threads == 1 || OperatingSystem.IsBrowser())
     {
         var one = new Embedder(model, longest, path);
         for (int i = 0; i < items.Count; i++) vectors[i] = one.Embed(items[i].Tokens);
