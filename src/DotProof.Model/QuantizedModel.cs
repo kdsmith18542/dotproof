@@ -143,6 +143,7 @@ public sealed class QuantizedModel : IModelWeights
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(config);
         if (config.Problem() is string configProblem) throw new ArgumentException($"Unsupported config: {configProblem}.", nameof(config));
+        file = HuggingFaceLlama.WithModelPrefix(file);
         // Checked before any weight is read, so a wrong file fails at once.
         if (HuggingFaceLlama.Problem(file, config) is string problem) throw new InvalidDataException($"The file doesn't match the config: {problem}.");
 

@@ -1,0 +1,6 @@
+{"id":"short","text":"Gravity is"}
+{"id":"query","text":"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:how do I check who signed a file"}
+{"id":"prose","text":"A receipt says which model ran, on which input, and what came out. Anyone with the same model can run it again and compare. If one bit differs, the check fails, so there is no tolerance to argue about and none for an attacker to hide in."}
+{"id":"code","text":"static long Dot(ReadOnlySpan<sbyte> a, ReadOnlySpan<sbyte> b)\n{\n    long sum = 0;\n    for (int i = 0; i < a.Length; i++) sum += a[i] * b[i];\n    return sum;\n}"}
+{"id":"unicode","text":"Größe, façade, naïve; 東京の天気は晴れです。Привет, мир! 🙂👩‍🔬 ½ × 10³"}
+{"id":"numbers","text":"On 31 December 2026 the sensor read 21.5 °C at 08:00, 23.25 °C at 12:00 and 19.75 °C at 20:00; the mean is 21.5 °C."}

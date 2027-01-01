@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+  <!--
+    The embedding runner built for WebAssembly, as DotProof.Gate2.Wasm is for Gate 2. It needs about 1 GB of WebAssembly
+    memory for the int8 weights and the caches; compile it ahead of time (-p:RunAOTCompilation=true), or it takes hours.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>DotProof.Embed.Wasm</AssemblyName>
+    <WasmEnableSIMD>true</WasmEnableSIMD>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\CommandLine.cs" Link="CommandLine.cs" />
+    <Compile Include="..\DotProof.Embed\Program.cs" Link="Program.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DotProof.Model\DotProof.Model.csproj" />
+  </ItemGroup>
+
+</Project>

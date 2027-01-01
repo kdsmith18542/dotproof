@@ -104,6 +104,7 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(c);
+        file = WithModelPrefix(file);
         var known = new HashSet<string>();
         foreach ((string name, long[] shape) in Tensors(c))
         {
@@ -117,6 +118,25 @@ public sealed record HuggingFaceLlama(ModelConfig Config, IReadOnlyList<int> Sto
         if (extra is not null) return $"{extra} is not part of the model the config describes";
         return copy is null || SameValues(file, file.Tensors["model.embed_tokens.weight"], copy) ? null
             : "lm_head.weight differs from model.embed_tokens.weight, but the config says they are shared";
+    }
+
+    /// <summary>
+    /// The file with the tensor names <see cref="Tensors"/> uses. Files saved without the output layer, as Qwen3-Embedding's are,
+    /// leave out the "model." that the others start with. Such a file, where no name has it, gets it here; any other is returned as it is.
+    /// </summary>
+    internal static ISafetensors WithModelPrefix(ISafetensors file) =>
+        file is not PrefixedNames && file.Tensors.ContainsKey("embed_tokens.weight") && !file.Tensors.Keys.Any(n => n.StartsWith("model.", StringComparison.Ordinal))
+            ? new PrefixedNames(file) : file;
+
+    // Only the names it is looked up by change; the tensors are the file's own.
+    private sealed class PrefixedNames(ISafetensors file) : ISafetensors
+    {
+        public IReadOnlyDictionary<string, SafetensorsTensor> Tensors { get; } =
+            file.Tensors.ToDictionary(t => t.Key == "lm_head.weight" ? t.Key : "model." + t.Key, t => t.Value);
+        public long Length => file.Length;
+        public void ReadFloatBits(SafetensorsTensor tensor, long start, Span<uint> bits) => file.ReadFloatBits(tensor, start, bits);
+        public byte[] Sha256() => file.Sha256();
+        public void Dispose() => file.Dispose();
     }
 
     private static bool SameValues(ISafetensors file, SafetensorsTensor a, SafetensorsTensor b)

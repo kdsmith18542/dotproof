@@ -52,6 +52,7 @@ public sealed class FloatReference
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(config);
+        file = HuggingFaceLlama.WithModelPrefix(file);
         if (HuggingFaceLlama.Problem(file, config) is string problem) throw new InvalidDataException($"The file doesn't match the config: {problem}.");
         using IEnumerator<(string Name, long[] Shape)> names = HuggingFaceLlama.Tensors(config).GetEnumerator();
         float[] Next()
