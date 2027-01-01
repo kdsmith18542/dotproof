@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.5
+
+Vectors for search and Hugging Face models in tiles, both from the command line.
+
+```sh
+dotnet tool update --global DotProof.Tool --prerelease
+dotnet add package DotProof --prerelease
+dotnet add package DotProof.Contracts --prerelease
+```
+
+Receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
 
 ### New
 
