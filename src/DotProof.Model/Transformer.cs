@@ -165,13 +165,31 @@ public sealed class Transformer
     /// </summary>
     public void BatchLogits(int row, Span<int> logits)
     {
-        int dim = _c.Dim;
-        if ((uint)row >= (uint)_rows) throw new ArgumentOutOfRangeException(nameof(row), $"The last batch has {_rows} token(s).");
+        CheckRow(row);
         if (logits.Length != _c.VocabSize) throw new ArgumentException("Logits length differs from the vocabulary.", nameof(logits));
-        Span<int> normed = _xn.AsSpan(0, dim);
-        RmsNorm.Apply(_x.AsSpan(row * dim, dim), Weights.FinalNorm, _c.Settings.NormEpsilonQ32, normed);
+        Span<int> normed = _xn.AsSpan(0, _c.Dim);
+        FinalNorm(row, normed);
         Apply(Weights.Classifier, normed, logits, 1);
     }
+
+    /// <summary>
+    /// Writes to <paramref name="hidden"/> (the model's width) what the classifier would read for token <paramref name="row"/>
+    /// of the last <see cref="Forward"/> batch: its activations after the final norm, Q16.16. See <see cref="Embedder"/>.
+    /// </summary>
+    public void BatchHidden(int row, Span<int> hidden)
+    {
+        CheckRow(row);
+        if (hidden.Length != _c.Dim) throw new ArgumentException("Length differs from the model's width.", nameof(hidden));
+        FinalNorm(row, hidden);
+    }
+
+    private void CheckRow(int row)
+    {
+        if ((uint)row >= (uint)_rows) throw new ArgumentOutOfRangeException(nameof(row), $"The last batch has {_rows} token(s).");
+    }
+
+    private void FinalNorm(int row, Span<int> normed) =>
+        RmsNorm.Apply(_x.AsSpan(row * _c.Dim, _c.Dim), Weights.FinalNorm, _c.Settings.NormEpsilonQ32, normed);
 
     /// <summary>
     /// Bytes of the buffers this transformer holds now: the key/value cache, the activation buffers and the matrix

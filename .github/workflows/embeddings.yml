@@ -1,0 +1,227 @@
+name: embeddings
+
+# Tests exact search vectors with Qwen3-Embedding-0.6B; tools/DotProof.Embed/README.md has the pass marks. It takes many
+# machine hours, so it runs only by hand or on a push to its own branch, and is not one of main's required checks.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/exact-embeddings]
+
+defaults:
+  run:
+    shell: bash # with pipefail, which the default lacks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: embeddings-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CACHE: qwen3-embedding-0.6b-97b0c614-scifact-cf10ab68-1
+  MODEL: models/qwen3-embedding-0.6b
+  DATA: models/scifact
+
+jobs:
+  inputs:
+    name: model and data
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+      # Whatever is downloaded, the runner and scifact.py check every file by SHA-256 before using it.
+      - name: Download
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$MODEL" "$DATA"
+          get() { curl -fsSL --retry 5 --retry-all-errors -o "$2" "https://huggingface.co/$1"; }
+          for f in config.json tokenizer.json model.safetensors; do
+            get "Qwen/Qwen3-Embedding-0.6B/resolve/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/$f" "$MODEL/$f"
+          done
+          d=datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035
+          get $d/corpus.jsonl "$DATA/corpus.jsonl"
+          get $d/queries.jsonl "$DATA/queries.jsonl"
+          get $d/qrels/test.tsv "$DATA/test.tsv"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q numpy==2.6.0
+          "$RUNNER_TEMP/venv/bin/python" tools/DotProof.Embed/scifact.py prepare "$DATA"
+
+  sample:
+    name: every path and speed, ${{ matrix.os }}
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            require: Scalar,Avx2
+          - os: ubuntu-24.04-arm
+            require: Scalar,AdvSimd,ArmDot
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+          fail-on-cache-miss: true
+      - name: Embed the sample on every path
+        run: |
+          lscpu | grep 'Model name'
+          dotnet run -c Release --project tools/DotProof.Embed -- --model-dir "$MODEL" --require ${{ matrix.require }} \
+            --all-paths --texts tools/DotProof.Embed/sample.jsonl --out exact.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: same-sample-${{ matrix.os }}
+          path: exact.jsonl
+          if-no-files-found: error
+      - name: Speed
+        run: dotnet run -c Release --project tools/DotProof.Embed -- --model-dir "$MODEL" --threads 4 --speed "$DATA/texts.jsonl"
+
+  wasm:
+    name: WebAssembly
+    needs: inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/../dotnet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+          fail-on-cache-miss: true
+      - run: dotnet workload install wasm-tools
+      - run: dotnet publish tools/DotProof.Embed.Wasm -c Release -p:RunAOTCompilation=true -o artifacts/wasm
+      - name: Embed the sample
+        run: >-
+          node artifacts/wasm/wwwroot/run.mjs
+          -in $MODEL/config.json=/work/model/config.json
+          -in $MODEL/tokenizer.json=/work/model/tokenizer.json
+          -in $MODEL/model.safetensors=/work/model/model.safetensors
+          -in tools/DotProof.Embed/sample.jsonl=/work/sample.jsonl
+          -out /work/exact.jsonl=exact.jsonl
+          --
+          --model-dir /work/model --require PackedSimd --threads 1 --texts /work/sample.jsonl --out /work/exact.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: same-sample-wasm
+          path: exact.jsonl
+          if-no-files-found: error
+
+  # Every text through the exact model and the float model, on x64.
+  scifact:
+    name: SciFact ${{ matrix.shard }}/14
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+          fail-on-cache-miss: true
+      - name: Exact vectors
+        run: |
+          lscpu | grep 'Model name'
+          dotnet run -c Release --project tools/DotProof.Embed -- --model-dir "$MODEL" \
+            --texts "$DATA/texts.jsonl" --shard ${{ matrix.shard }}/14 --out exact.jsonl
+      - name: Float vectors
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple torch==2.16.0
+          "$RUNNER_TEMP/venv/bin/pip" install -q transformers==5.27.1 tokenizers==0.23.3 numpy==2.6.0
+          "$RUNNER_TEMP/venv/bin/python" tools/DotProof.Embed/scifact.py float "$MODEL" "$DATA/texts.jsonl" exact.jsonl float.npz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scifact-${{ matrix.shard }}
+          path: |
+            exact.jsonl
+            float.npz
+          if-no-files-found: error
+
+  # The first two shards again on Arm64.
+  scifact-arm:
+    name: SciFact ${{ matrix.shard }}/14 on Arm64
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+          fail-on-cache-miss: true
+      - name: Exact vectors
+        run: |
+          dotnet run -c Release --project tools/DotProof.Embed -- --model-dir "$MODEL" \
+            --texts "$DATA/texts.jsonl" --shard ${{ matrix.shard }}/14 --out exact.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: same-scifact-arm-${{ matrix.shard }}
+          path: exact.jsonl
+          if-no-files-found: error
+
+  verdict:
+    name: exactness and search quality
+    needs: [sample, wasm, scifact, scifact-arm]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: ${{ env.CACHE }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: results
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q numpy==2.6.0
+          echo "PY=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+      # Files are named one by one, so a missing one fails here.
+      - name: Exactness
+        run: |
+          "$PY" tools/DotProof.Embed/scifact.py same \
+            results/same-sample-ubuntu-24.04/exact.jsonl results/same-sample-ubuntu-24.04-arm/exact.jsonl results/same-sample-wasm/exact.jsonl \
+            results/scifact-0/exact.jsonl results/scifact-1/exact.jsonl \
+            results/same-scifact-arm-0/exact.jsonl results/same-scifact-arm-1/exact.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Search quality
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir scifact && mv results/scifact-* scifact/
+          "$PY" tools/DotProof.Embed/scifact.py score "$DATA" scifact scifact | tee -a "$GITHUB_STEP_SUMMARY"
