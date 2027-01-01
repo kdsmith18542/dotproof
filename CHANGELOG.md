@@ -24,6 +24,7 @@ Receipts, manifests, keys and hashes don't change, and everything DotProof has w
 
 - `upgrade` no longer writes through a symbolic link at `FILE.ots.part`, and doesn't read more than 1 MiB of a proof.
 - `--force` and `upgrade` write where a symbolic link with a relative target leads. Before, `--force` could write to another place if the link was given by its bare name, such as `link.json`, or had `..` in its target.
+- On Linux, `--force` no longer follows another user's symbolic link in a shared folder such as `/tmp`. Such a link could make it overwrite one of your files.
 - A command that is given revocation lists warns about keys that are trusted only through a revoked key.
 - The documentation gives the error of `RmsNorm` for sparse vectors, which can be far more than 0.5 steps.
 

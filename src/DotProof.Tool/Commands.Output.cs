@@ -68,7 +68,9 @@ internal sealed partial class Commands
             if (link.StartsWith('/')) at = "/";
             foreach (string p in Enumerable.Reverse(link.Split('/'))) parts.Push(p);
         }
-        return at;
+        // The system may refuse a link that can be read, such as another user's in /tmp, so let it open the file by this name too.
+        using (new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write)) { }
+        return File.Exists(at) ? at : throw new IOException($"{file} leads to {at}, which isn't there.");
     }
 
     // Writes a file that must not be there yet, and leaves nothing behind if that fails.
