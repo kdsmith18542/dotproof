@@ -9,7 +9,7 @@ A sealed DotProof release has two more files:
 - `DotProof.VERSION.release.json`, the seal, attached to the [GitHub release](https://github.com/kdsmith18542/dotproof/releases)
 - `release-public-key.json`, the public key, in the root of this repository at the release's tag
 
-A release without them isn't sealed. 0.1.0-preview.1, 0.1.0-preview.2 and 0.1.0-preview.3 aren't.
+A release without them isn't sealed. 0.1.0-preview.1 to 0.1.0-preview.4 aren't.
 
 Download both files and the packages you want to check, with the version you use:
 

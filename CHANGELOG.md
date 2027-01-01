@@ -1,15 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.4
 
-Signed releases, and exact vectors for search.
+Commands to sign and check NuGet packages, and exact vectors for search.
+
+```sh
+dotnet tool update --global DotProof.Tool --prerelease
+dotnet add package DotProof --prerelease
+dotnet add package DotProof.Contracts --prerelease
+```
 
 Receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
 
 ### New
 
-- `dotproof seal-release` signs a list of a release's NuGet packages and every file in them, with both ML-DSA-65 and Ed25519. `dotproof verify-release` checks packages against it, also after nuget.org has added its own signature. See [Release seals](docs/releases.md).
-- `Embedder` turns a text's tokens into a vector for search, with the same integers on every machine. It is made for models such as Qwen3-Embedding-0.6B, which kept its search quality within 1 point of recall@10 in [a test](tools/DotProof.Embed/README.md). It is only in the library: there is no command for it, and receipts don't cover vectors.
+- `dotproof seal-release` signs a list of a release's NuGet packages and every file in them, with both ML-DSA-65 and Ed25519. `dotproof verify-release` checks packages against it, also after nuget.org has added its own signature. This release isn't sealed itself. See [Release seals](https://github.com/kdsmith18542/dotproof/blob/main/docs/releases.md).
+- `Embedder` turns a text's tokens into a vector for search, with the same integers on every machine. It is made for models such as Qwen3-Embedding-0.6B, which kept its search quality within 1 point of recall@10 in [a test](https://github.com/kdsmith18542/dotproof/blob/main/tools/DotProof.Embed/README.md). It is only in the library: there is no command for it, and receipts don't cover vectors.
 - Weight files whose tensor names lack the `model.` at the start, as Qwen3-Embedding's do, now load.
 
 ## 0.1.0-preview.3
