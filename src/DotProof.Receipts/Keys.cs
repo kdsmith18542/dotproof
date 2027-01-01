@@ -108,6 +108,13 @@ public sealed class ReceiptSigningKey
         return new(run, Sign(SealDomain.ContractRun, ContractRunFormat.Hash(run)));
     }
 
+    /// <summary>Seals a release, in the release domain. Throws <see cref="ArgumentException"/> if it breaks a rule of the format.</summary>
+    public SealedRelease Seal(ReleaseStatement release)
+    {
+        ArgumentNullException.ThrowIfNull(release);
+        return new(release, Sign(SealDomain.Release, ReleaseFormat.Hash(release)));
+    }
+
     internal ReceiptSeal Sign(SealDomain domain, byte[] digest)
     {
         byte[] message = ReceiptSeal.Message(domain, PublicKey.KeyId, digest);
@@ -136,6 +143,7 @@ internal sealed record SealDomain(string Tag, byte[] MlDsaContext)
     public static readonly SealDomain Revocation = new(RevocationFormat.SealTag, RevocationFormat.MlDsaContext);
     public static readonly SealDomain Link = new(ReceiptLinkFormat.SealTag, ReceiptLinkFormat.MlDsaContext);
     public static readonly SealDomain ContractRun = new(ContractRunFormat.SealTag, ContractRunFormat.MlDsaContext);
+    public static readonly SealDomain Release = new(ReleaseFormat.SealTag, ReleaseFormat.MlDsaContext);
 }
 
 /// <summary>Both signatures over a chain's head (or a manifest's hash), and the public key they claim.</summary>

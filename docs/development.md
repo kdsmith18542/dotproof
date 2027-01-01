@@ -163,6 +163,7 @@ Add `-p:RunAOTCompilation=true` to `dotnet publish` to compile ahead of time. Th
 - SmolLM2-135M on x64 and Arm64 Linux with .NET 11, and on Arm64 Linux with .NET 10
 - the contents of the packages, and a receipt recorded and verified with only the DotProof package installed, on both versions
 - the installed `dotproof` tool on x64 Linux, Arm64 Linux, Intel macOS and Windows with .NET 11, and on x64 and Arm64 Linux with .NET 10; it verifies the runners' receipts from every machine, and the runners verify its receipts
+- a [release seal](releases.md) of the packages, made with a new key and checked with the installed tool on each of those machines
 
 AVX-VNNI and AVX-512 VNNI depend on which CPU a runner gets, so CI warns when neither x64 machine has them. `.github/workflows/apple-silicon.yml` runs the tests and conformance runners on Apple silicon every night.
 
@@ -206,20 +207,57 @@ dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
 `.github/workflows/release.yml` publishes the three packages to NuGet. It only starts by hand. It takes the package files that CI built and tested for the newest commit on `main`, so what is published is exactly what was tested.
 
 1. In a pull request, set the version in `Directory.Build.props` and add a section for it to `CHANGELOG.md`. Its heading must be the version alone.
-2. After merging, wait until CI passes on `main`.
-3. Rehearse. This checks the version, packages and notes, and publishes nothing:
+2. After merging, wait until CI passes on `main`. The commands below take the version from a variable:
 
    ```sh
-   gh workflow run release.yml -f version=0.1.0-preview.3
+   v=0.1.0-preview.4
    ```
 
-4. Publish. A version on NuGet can be hidden, but never deleted or replaced.
+3. Seal the packages on your own computer, if the repository has a [release key](#release-key). From an up-to-date `main`, download the packages that CI built, and sign them:
 
    ```sh
-   gh workflow run release.yml -f version=0.1.0-preview.3 -f publish=true
+   sha=$(git rev-parse HEAD)
+   run=$(gh run list -w gate0.yml -b main -e push -c "$sha" -s success -L 1 --json databaseId --jq '.[].databaseId')
+   gh run download "$run" -n package -D "artifacts/release-$v"
+   dotproof seal-release --key ~/dotproof-release-key/signing-key.json --password-env DOTPROOF_RELEASE_PASSWORD \
+     --out "DotProof.$v.release.json" "artifacts/release-$v"/*.nupkg
    ```
 
-The workflow then tags the commit and makes a GitHub release with the notes. If a push fails halfway, choose "Re-run failed jobs" on that run instead of starting another.
+   Check that the version and commit it prints are the ones you are releasing.
+
+4. Rehearse. This checks the version, packages, notes and seal, and publishes nothing:
+
+   ```sh
+   gh workflow run release.yml -f version="$v" -F seal=@"DotProof.$v.release.json"
+   ```
+
+5. Publish. A version on NuGet can be hidden, but never deleted or replaced.
+
+   ```sh
+   gh workflow run release.yml -f version="$v" -F seal=@"DotProof.$v.release.json" -f publish=true
+   ```
+
+The workflow then tags the commit and makes a GitHub release with the notes and the seal. If a push fails halfway, choose "Re-run failed jobs" on that run instead of starting another.
+
+Without a release key, leave out step 3 and the `seal` option. The release then has no seal.
+
+### Release key
+
+The workflow uses the public key in `release-public-key.json`, in the root of the repository. As long as that file isn't there, releases are published without a seal. Once it is, the workflow refuses to publish without a valid one.
+
+Make the key on your own computer, outside the repository, with a password:
+
+```sh
+export DOTPROOF_RELEASE_PASSWORD='...'
+dotproof keygen --out ~/dotproof-release-key --password-env DOTPROOF_RELEASE_PASSWORD
+cp ~/dotproof-release-key/public-key.json release-public-key.json
+```
+
+Commit only `release-public-key.json`. Keep a backup of `signing-key.json` and its password offline, and never put either in the repository or in GitHub's secrets. Publish the key id somewhere outside GitHub too, so that people can compare it.
+
+The commands need a version of `dotproof` that has `seal-release`. In a clone, `dotnet run -c Release --project tools/DotProof.Gate3 --` followed by the same arguments runs it from source.
+
+To replace the key, sign a [rotation](keys.md#key-rotation) from the old key to the new one, publish it, and replace `release-public-key.json`.
 
 ### One-time setup
 

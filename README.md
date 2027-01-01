@@ -107,6 +107,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 | [Receipts](docs/receipts.md) | what a receipt holds, verification, links and timestamps |
 | [Contracts](docs/contracts.md) | plans of tool calls, their policies and the records of their runs |
 | [Keys](docs/keys.md) | encrypted keys, rotation and revocation |
+| [Release seals](docs/releases.md) | checking DotProof's packages, and sealing your own |
 | [Tiles and memory budgets](docs/tiles.md) | tiles, manifests, the planner and the tile cache |
 | [Arithmetic](docs/arithmetic.md) | number formats, kernels, rounding and exactness bounds |
 | [File and hash formats](docs/formats.md) | format names, versions, hashes and seals |

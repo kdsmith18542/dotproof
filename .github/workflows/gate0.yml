@@ -347,6 +347,20 @@ jobs:
           curl -fL --retry 4 --retry-all-errors -o models/tok512.bin $url/tok512.bin
       - name: Test the installed tool
         run: PATH="$PWD/artifacts/tool:$PATH" bash tests/tool-test.sh models receipts-tool
+      - name: Seal the packages and check the seal
+        run: |
+          PATH="$PWD/artifacts/tool:$PATH"
+          dotproof keygen --out seal/keys
+          dotproof seal-release --key seal/keys/signing-key.json --out seal/release.json artifacts/packages/*.nupkg
+          check=(dotproof verify-release --trust seal/keys/public-key.json --seal seal/release.json --commit "$(git rev-parse HEAD)")
+          "${check[@]}" --all artifacts/packages/*.nupkg
+          # The workflow_dispatch event, which hands the seal to release.yml, takes 65,535 characters.
+          if [ "$(wc -c < seal/release.json)" -gt 60000 ]; then echo "::error::The seal is too large for release.yml's input."; exit 1; fi
+          cp artifacts/packages/DotProof.Tool.*.nupkg seal/changed.nupkg
+          printf 'X' | dd of=seal/changed.nupkg bs=1 seek=5000 conv=notrunc 2> /dev/null
+          code=0
+          "${check[@]}" seal/changed.nupkg || code=$?
+          if [ "$code" -ne 1 ]; then echo "::error::A changed package gave exit code $code, not 1."; exit 1; fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: receipts-*

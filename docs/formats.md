@@ -42,6 +42,7 @@ A run or model fits exactly one version, and a file that claims another is rejec
 | `dotproof-receipt-link/1` | [receipt link](receipts.md#links) |
 | `dotproof-contract/1` | [contract](contracts.md) |
 | `dotproof-contract-run/1` | [record of a contract's run](contracts.md#verifying-a-run) |
+| `dotproof-release/1` | [release seal](releases.md) |
 
 ## Record hashes
 
@@ -82,6 +83,7 @@ A seal signs a tag, the signer's key id and the hash of the statement, with both
 | Revocation | `dotproof/revocation/1/seal` | `dotproof-revocation/1` |
 | Link | `dotproof/receipt-link/1/seal` | `dotproof-receipt-link/1` |
 | Contract run | `dotproof/contract-run/1/seal` | `dotproof-contract-run/1` |
+| Release | `dotproof/release/1/seal` | `dotproof-release/1` |
 
 Version 2 receipts and manifests use the same seal tags and contexts, because the hash they sign already differs.
 
@@ -100,6 +102,16 @@ These use the encoding under [Record hashes](#record-hashes). Types are numbered
 - A value's written form is the text itself, a decimal number, `true` or `false`, or token ids separated by single spaces.
 - Names are 1 to 64 of `a-z`, `0-9`, dot, hyphen and underscore.
 - A contract has at most 256 tools, 256 inputs and 1024 steps, and a tool has at most 16 parameters. Amounts go up to a billion dollars.
+
+## Releases
+
+A release's hash uses the encoding under [Record hashes](#record-hashes), with the tag `dotproof/release/1/body`. Its contents are the version, the commit, and the packages (id, size, SHA-256, files). A file is its path, size and SHA-256. Sizes are 64-bit.
+
+- A package's size and SHA-256 are those of the `.nupkg` file without NuGet's `.signature.p7s`. Without it means: the signature's data, at the end of the archive's files, and its entry, at the end of the directory, are taken out, and the end record gets the directory's new position, size and number of entries. That gives the file as it was before it was signed.
+- Files are listed with their uncompressed size and contents. Every file in the archive is listed.
+- Packages are in ascending order of their ids and files in ascending order of their paths, both compared as ASCII. Two that differ only in case are refused.
+- A commit is 40 or 64 lowercase hex digits. Paths are relative, up to 1024 printable ASCII characters, with `/` between folders.
+- A release has at most 256 packages, and a package at most 10,000 files.
 
 ## Encrypted signing keys
 

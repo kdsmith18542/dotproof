@@ -183,5 +183,27 @@ internal sealed partial class Commands
                 Rotations, Revocations, Verbose)],
             ["verify-run --trust keys/public-key.json --contract reply.contract.json --receipts draft.receipt.json reply.run.json"], c => c.VerifyRun(),
             "Doesn't run the model: use verify on the same receipts for that. For other tools, the record is the signer's word.", Files: true),
+
+        new("seal-release", "Sign the packages of a release.",
+            "--key FILE --out FILE [OPTIONS] PACKAGE.nupkg...",
+            [new("Options",
+                new("--key", "FILE", "signing key"),
+                new("--out", "FILE", "release seal to write"),
+                PasswordEnv, Force)],
+            ["seal-release --key release-key/signing-key.json --out Example.1.0.0.release.json Example.1.0.0.nupkg"], c => c.SealRelease(),
+            "Takes NuGet packages as they were built, before nuget.org adds its signature. They must have the same version and name the same commit. "
+            + "Check that commit and the hashes it prints before you publish the seal.", Files: true),
+
+        new("verify-release", "Check downloaded packages against a release's seal.",
+            "--trust FILE --seal FILE [OPTIONS] PACKAGE.nupkg...",
+            [new("Options",
+                new("--trust", "FILE", "public key of the release's signer; the key inside a seal is never trusted by itself"),
+                new("--seal", "FILE", "the release seal"),
+                new("--version", "V", "fail unless the release is this version"),
+                new("--commit", "HASH", "fail unless the release is from this commit"),
+                new("--all", null, "fail unless every package of the release is given"),
+                Rotations, Revocations, Verbose)],
+            ["verify-release --trust release-key.json --seal Example.1.0.0.release.json example.1.0.0.nupkg"], c => c.VerifyRelease(),
+            "A package passes if it is the sealed one byte for byte, apart from the signature file that nuget.org adds. That signature is not checked.", Files: true),
     ];
 }
