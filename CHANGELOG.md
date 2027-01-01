@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.3
 
-Fixes from an outside review. Receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
+Fixes from an outside review. Update if you use revocation lists: earlier versions ignore a damaged one without saying so, and keep trusting the keys it lists.
+
+```sh
+dotnet tool update --global DotProof.Tool --prerelease
+dotnet add package DotProof --prerelease
+dotnet add package DotProof.Contracts --prerelease
+```
+
+Receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
 
 ### Now refused
 
