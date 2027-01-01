@@ -63,7 +63,7 @@ internal sealed partial class Commands
     private (SealedManifest, ITileStore) OpenTiledModel(IReadOnlyList<ReceiptPublicKey> trusted)
     {
         string file = Need("--manifest");
-        SealedManifest manifest = ReadFile(file, ManifestFile.Read);
+        SealedManifest manifest = ReadFile(file, ManifestFile.Read, MaxLargeFile);
         VerifyResult v = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions(trusted));
         if (!v.Passed) throw new CheckFailedException($"{file}: the manifest is not trusted, so nothing was run: {v.FirstFailure!.Name}: {v.FirstFailure.Detail}");
         return (manifest, OpenTiles());

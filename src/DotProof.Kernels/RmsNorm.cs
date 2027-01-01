@@ -8,8 +8,10 @@ namespace DotProof.Kernels;
 /// The sum of squares is exact (128-bit). The root mean square is the integer square root of
 /// (Σx² + n·ε)·2^32 / n, which is rms in Q.32 rounded down. A reciprocal with 32 significant bits is
 /// taken once per vector, and each output is x·g·reciprocal shifted down with rounding half up, then
-/// clamped to int32. The only rounding in the result comes from the square root, the reciprocal
-/// (each about 2^−32 relative) and the final step (half a Q16.16 step).
+/// clamped to int32. The only rounding in the result comes from the final step (half a Q16.16
+/// step), the reciprocal (less than 2^−31 relative) and the square root, which is rounded down to a multiple of
+/// 2^−32: a relative error of up to 2^−32 / rms. That is far below half a step unless rms is small next to the output,
+/// which takes a vector whose size is nearly all in a few small values, or large gains.
 /// </para>
 /// <para>
 /// ε is given in Q32.32 (raw / 2^32) because it is added to a mean of squares: 1e−5 is 42950 and

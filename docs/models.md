@@ -23,7 +23,7 @@ QuantizedModel model = QuantizedModel.FromSafetensors(file, llama.Config);
 `ReceiptModel.FromHuggingFace` builds the same model for recording and verifying receipts.
 
 - **Memory.** Weights are read about a megabyte at a time, so the files can be larger than memory. The int8 model must fit in memory.
-- **Supported configurations.** DotProof refuses a config that asks for something it doesn't compute: a model type other than `llama` or `qwen3`, an activation other than SiLU, biases, scaled rotary embeddings, sliding-window attention, or quantized weights.
+- **Supported configurations.** DotProof refuses a config that asks for something it doesn't compute: a model type other than `llama` or `qwen3`, an activation other than SiLU, biases, scaled or partial rotary embeddings, sliding-window attention, or quantized weights. Fields it doesn't know are ignored, so check a config that comes with custom model code.
 - **Tensors.** The weights must hold exactly the tensors the config describes. Stored `rotary_emb.inv_freq` tensors are ignored. A model that shares its output matrix with the embedding may store it twice, as Qwen3-0.6B does, if both copies hold the same values.
 - **File checks.** The header must be strict JSON of at most 100 MB without repeated names. Each tensor's size must match its shape, and the tensors must cover the rest of the file with no gap or overlap. NaN and infinity are refused.
 

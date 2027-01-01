@@ -10,7 +10,7 @@ A receipt records one generation run as a hash chain. A seal signs the chain's l
 | Step, one per generated token | the step's index and position, the input token, SHA-256 of the step's logits, and the token picked |
 | End | the number of steps, and why the run stopped: a stop token, the token limit or a full context |
 
-Each step and the end record also cover the hash of the record before them, so changing, adding, removing or reordering a record changes the head. Receipts are JSON files. Reading one recomputes every hash and rejects the file if a hash differs or a field is unknown.
+Each step and the end record also cover the hash of the record before them, so changing, adding, removing or reordering a record changes the head. Receipts are JSON files. Reading one recomputes every hash and rejects the file if a hash differs, or if a field is unknown or there twice.
 
 [File and hash formats](formats.md) describes the encoding and the format versions.
 

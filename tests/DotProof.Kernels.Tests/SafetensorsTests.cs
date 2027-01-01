@@ -318,6 +318,8 @@ public class SafetensorsTests
     [InlineData("\"rope_scaling\":{\"type\":\"linear\",\"factor\":2.0}", "scaled rotary")]
     [InlineData("\"rope_scaling\":{\"factor\":2.0}", "scaled rotary")]
     [InlineData("\"rope_scaling\":\"linear\"", "not a JSON object")]
+    [InlineData("\"partial_rotary_factor\":0.5", "partial_rotary_factor is 0.5")]
+    [InlineData("\"partial_rotary_factor\":\"1\"", "partial_rotary_factor")]
     [InlineData("\"rope_theta\":10000.5", "whole number")]
     [InlineData("\"rope_theta\":1e300", "whole number")]
     [InlineData("\"rope_theta\":\"10000\"", "whole number")]

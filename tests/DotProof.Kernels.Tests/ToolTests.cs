@@ -265,6 +265,56 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     }
 
     [Fact]
+    public void A_revocation_list_that_does_not_count_stops_the_command()
+    {
+        ReceiptSigningKey Key(string dir) => ReceiptFile.ReadSigningKey(File.ReadAllText(_w.In(dir + "/signing-key.json")));
+        string dir = Directory.CreateDirectory(_w.In("revoking")).FullName;
+        ReceiptSigningKey root = Key("keys"), middle = Key("other"), last = ReceiptSigningKey.Generate();
+        void Write(string name, string text) => File.WriteAllText(Path.Combine(dir, name), text);
+        Write("r1.json", ReceiptFile.WriteRotation(root.SealRotation(middle)));
+        Write("r2.json", ReceiptFile.WriteRotation(middle.SealRotation(last)));
+        SealedRevocation good = root.Seal(new KeyRevocation(root.PublicKey, [middle.PublicKey.KeyId]));
+        byte[] signature = [.. good.Seal.Ed25519Signature];
+        signature[5] ^= 1;
+        Write("good.json", ReceiptFile.WriteRevocation(good));
+        Write("broken.json", ReceiptFile.WriteRevocation(good with { Seal = good.Seal with { Ed25519Signature = signature } }));
+        Write("stranger.json", ReceiptFile.WriteRevocation(middle.Seal(new KeyRevocation(middle.PublicKey, [middle.PublicKey.KeyId]))));
+        Write("both.json", ReceiptFile.WriteRevocation(root.Seal(new KeyRevocation(root.PublicKey, [middle.PublicKey.KeyId, last.PublicKey.KeyId]))));
+        Write("retired.json", ReceiptFile.WriteRevocation(root.Seal(new KeyRevocation(root.PublicKey, [root.PublicKey.KeyId]))));
+
+        string trust = $"{Trust} --rotations @revoking/r1.json,@revoking/r2.json --revocations @revoking/";
+        foreach (string command in new[] { "verify {0} --replay none @file.receipt.json", "verify-manifest {0} @manifest.json",
+            $"record --key @keys/signing-key.json {Tiles} {{0}} --tokens 1 --steps 1 --out @revoking/never.json" })
+        {
+            Fails(1, "its seal is INVALID", string.Format(command, trust + "broken.json"));
+            Fails(1, "can revoke keys", string.Format(command, trust + "stranger.json"));
+            Fails(1, "its seal is INVALID", string.Format(command, trust + "good.json,@revoking/broken.json"));
+        }
+        Assert.False(File.Exists(Path.Combine(dir, "never.json")));
+
+        // The root's own receipt still verifies, with a warning if a key is trusted only through the revoked one.
+        const string rest = " --replay none @file.receipt.json";
+        Assert.Contains($"Warning: key {last.PublicKey.KeyIdHex} is still trusted", _w.Ok($"verify {trust}good.json{rest}"));
+        Assert.DoesNotContain("Warning", _w.Ok($"verify {trust}both.json{rest}"));
+        Fails(1, "trusted key", $"verify {trust}retired.json{rest}");
+        Assert.DoesNotContain("Warning", _w.Run($"verify {trust}retired.json{rest}").Out);
+    }
+
+    [Fact]
+    public void Files_over_the_limit_are_not_read()
+    {
+        void Big(string name, long length) { using FileStream f = File.Create(_w.In(name)); f.SetLength(length); }
+        Big("big.key.json", (16 << 20) + 1);
+        Big("big.receipt.json", (128 << 20) + 1);
+        Big("big.ots", (1 << 20) + 1);
+        Fails(2, "too large: at most 16777216 bytes", "verify --trust @big.key.json --replay none @file.receipt.json");
+        Fails(2, "too large: at most 1048576 bytes", "upgrade @big.ots");
+        Fails(1, "too large: at most 134217728 bytes", $"verify {Trust} --replay none @big.receipt.json @file.receipt.json");
+        Fails(1, "1 of 2 receipt(s) FAILED", $"verify {Trust} --replay none @big.receipt.json @file.receipt.json");
+        Fails(1, "too large", $"verify-manifest {Trust} @big.receipt.json");
+    }
+
+    [Fact]
     public void The_stored_receipt_and_its_timestamp_verify()
     {
         const string stamps = "--timestamps @fixture.receipt.json.ots --blocks @fixture.blocks.txt";

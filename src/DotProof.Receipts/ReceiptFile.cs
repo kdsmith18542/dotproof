@@ -12,7 +12,7 @@ namespace DotProof.Receipts;
 /// <summary>
 /// Reads and writes receipts and keys as JSON. Digests are lowercase hex, keys and signatures base64. Each record
 /// also carries its hash for people reading the file; a verifier recomputes every hash and rejects a file whose
-/// stored hashes differ, so the stored ones are never trusted.
+/// stored hashes differ, so the stored ones are never trusted. A field that is unknown or there twice is refused.
 /// </summary>
 public static class ReceiptFile
 {
@@ -54,7 +54,7 @@ public static class ReceiptFile
     public static SealedReceipt Read(string json)
     {
         ReceiptDto dto = Parse(json, ReceiptJson.Default.ReceiptDto, "Not a receipt", "Empty receipt.");
-        if (dto.Format is not (ReceiptFormat.Format or ReceiptFormat.Format2)) throw new InvalidDataException($"Unknown receipt format {dto.Format ?? "(none)"}.");
+        if (dto.Format is not (ReceiptFormat.Format or ReceiptFormat.Format2)) throw new InvalidDataException($"Unknown receipt format {Short(dto.Format) ?? "(none)"}.");
         HeaderDto hd = Need(dto.Header, "header");
         // Each format has its own fields; one that belongs to the other format is an error, never ignored.
         ModelSettings settings;
@@ -110,7 +110,7 @@ public static class ReceiptFile
     public static ReceiptPublicKey ReadPublicKey(string json)
     {
         PublicKeyDto dto = Parse(json, ReceiptJson.Default.PublicKeyDto, "Not a DotProof public key", "Empty key file.");
-        if (dto.Format != PublicKeyFormat) throw new InvalidDataException($"Not a DotProof public key ({dto.Format ?? "no format"}).");
+        if (dto.Format != PublicKeyFormat) throw new InvalidDataException($"Not a DotProof public key ({Short(dto.Format) ?? "no format"}).");
         var key = PublicKeyOf(Base64(dto.MlDsa65, "ml_dsa_65"), Base64(dto.Ed25519, "ed25519"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The key file's key_id differs from its public keys.");
@@ -163,7 +163,7 @@ public static class ReceiptFile
     {
         if (SigningKeyFormatOf(json) == EncryptedSigningKeyFormat) return ReadEncryptedSigningKey(json, password);
         SigningKeyDto dto = Parse(json, ReceiptJson.Default.SigningKeyDto, "Not a DotProof signing key", "Empty key file.");
-        if (dto.Format != SigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
+        if (dto.Format != SigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({Short(dto.Format) ?? "no format"}).");
         var key = new ReceiptSigningKey(Digest(dto.MlDsa65Seed, "ml_dsa_65_seed"), Digest(dto.Ed25519Seed, "ed25519_seed"));
         if (!string.Equals(Need(dto.KeyId, "key_id"), key.PublicKey.KeyIdHex, StringComparison.Ordinal))
             throw new InvalidDataException("The key file's key_id differs from its keys.");
@@ -175,7 +175,7 @@ public static class ReceiptFile
         if (string.IsNullOrEmpty(password))
             throw new InvalidDataException($"This signing key is encrypted ({EncryptedSigningKeyFormat}); supply its password (on the command line, --password-env VAR).");
         EncryptedSigningKeyDto dto = Parse(json, ReceiptJson.Default.EncryptedSigningKeyDto, "Not a DotProof signing key", "Empty key file.");
-        if (dto.Format != EncryptedSigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({dto.Format ?? "no format"}).");
+        if (dto.Format != EncryptedSigningKeyFormat) throw new InvalidDataException($"Not a DotProof signing key ({Short(dto.Format) ?? "no format"}).");
         if (dto.Kdf != SigningKeyKdf) throw new InvalidDataException($"Unknown signing-key encryption {dto.Kdf ?? "(none)"}; expected {SigningKeyKdf}.");
         if (dto.Iterations is < 1 or > SigningKeyMaxIterations)
             throw new InvalidDataException($"The signing key's iteration count {dto.Iterations} is out of range.");
@@ -249,7 +249,7 @@ public static class ReceiptFile
     public static SealedRotation ReadRotation(string json)
     {
         RotationDto dto = Parse(json, ReceiptJson.Default.RotationDto, "Not a key rotation", "Empty rotation.");
-        if (dto.Format != RotationFormat.Format) throw new InvalidDataException($"Unknown rotation format {dto.Format ?? "(none)"}.");
+        if (dto.Format != RotationFormat.Format) throw new InvalidDataException($"Unknown rotation format {Short(dto.Format) ?? "(none)"}.");
         var rotation = new KeyRotation(RotationKey(Need(dto.OldKey, "old_key"), "old_key"), RotationKey(Need(dto.NewKey, "new_key"), "new_key"));
         if (!string.Equals(Need(dto.RotationSha256, "rotation_sha256"), RotationFormat.HashHex(rotation), StringComparison.Ordinal))
             throw new InvalidDataException("The stored rotation_sha256 differs from the rotation's contents.");
@@ -279,7 +279,7 @@ public static class ReceiptFile
     public static SealedRevocation ReadRevocation(string json)
     {
         RevocationDto dto = Parse(json, ReceiptJson.Default.RevocationDto, "Not a revocation", "Empty revocation.");
-        if (dto.Format != RevocationFormat.Format) throw new InvalidDataException($"Unknown revocation format {dto.Format ?? "(none)"}.");
+        if (dto.Format != RevocationFormat.Format) throw new InvalidDataException($"Unknown revocation format {Short(dto.Format) ?? "(none)"}.");
         ReceiptPublicKey issuer = RotationKey(Need(dto.Issuer, "issuer"), "issuer");
         byte[][] ids = Need(dto.RevokedKeyIds, "revoked_key_ids").Select(s => Digest(Need(s, "revoked key id"), "revoked key id")).ToArray();
         var revocation = new KeyRevocation(issuer, ids);
@@ -321,7 +321,7 @@ public static class ReceiptFile
     public static SealedReceiptLink ReadReceiptLink(string json)
     {
         ReceiptLinkDto dto = Parse(json, ReceiptJson.Default.ReceiptLinkDto, "Not a receipt link", "Empty receipt link.");
-        if (dto.Format != ReceiptLinkFormat.Format) throw new InvalidDataException($"Unknown receipt-link format {dto.Format ?? "(none)"}.");
+        if (dto.Format != ReceiptLinkFormat.Format) throw new InvalidDataException($"Unknown receipt-link format {Short(dto.Format) ?? "(none)"}.");
         var link = new ReceiptLink(Digest(dto.PreviousHead, "previous_head"), Digest(dto.NextHead, "next_head"));
         if (!string.Equals(Need(dto.LinkSha256, "link_sha256"), ReceiptLinkFormat.HashHex(link), StringComparison.Ordinal))
             throw new InvalidDataException("The stored link_sha256 differs from the link's contents.");
@@ -401,6 +401,9 @@ public static class ReceiptFile
         try { return JsonSerializer.Deserialize(json, type) ?? throw new InvalidDataException(empty); }
         catch (JsonException e) { throw new InvalidDataException($"{what}: {e.Message}", e); }
     }
+
+    /// <summary>A file's text for an error message, cut short because the file may hold anything.</summary>
+    internal static string? Short(string? s) => s is { Length: > 40 } ? s[..40] + "..." : s;
 
     /// <summary>A public key from a file, where a wrong size means that the file is malformed.</summary>
     internal static ReceiptPublicKey PublicKeyOf(byte[] mlDsa65, byte[] ed25519)
@@ -548,8 +551,9 @@ internal sealed record ReceiptLinkDto(
     [property: JsonPropertyName("seal")] SealDto? Seal,
     [property: JsonPropertyName("link_sha256")] string? LinkSha256);
 
-// Source-generated, so the trimmed WebAssembly build can read and write receipts.
-[JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+// Source-generated, so the trimmed WebAssembly build can read and write receipts. A field that is there twice is refused, because
+// people and other JSON readers may take the one that DotProof doesn't check.
+[JsonSourceGenerationOptions(WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(ReceiptDto))]
 [JsonSerializable(typeof(PublicKeyDto))]
 [JsonSerializable(typeof(SigningKeyDto))]

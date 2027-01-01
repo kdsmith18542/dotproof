@@ -22,7 +22,7 @@ dotproof record --key keys/signing-key.json \
   --password-env DOTPROOF_SIGNING_KEY_PASSWORD --model-dir models --prompt "Once upon a time" --out story.receipt.json
 ```
 
-Every command that reads a signing key takes the same option. It is ignored for a key that isn't encrypted. The other examples on this page use a plain key, so add the option if yours is encrypted.
+Every command that reads a signing key takes the same option. A key that isn't encrypted doesn't need the password, but the variable must still be set if you name it. The other examples on this page use a plain key, so add the option if yours is encrypted.
 
 The key is encrypted with AES-256-GCM. The AES key is derived from the password with PBKDF2-HMAC-SHA256, using 600,000 iterations and a random 32-byte salt. A wrong password or an edited file is refused.
 
@@ -51,9 +51,9 @@ dotproof verify --trust keys/public-key.json \
   --rotations rotation.json --revocations revocation.json --model-dir models story.receipt.json
 ```
 
-- Only the root's list counts. A list from any other key, or with an invalid seal, has no effect.
+- Only the root's list counts. A command that is given a list from any other key, or with an invalid seal, stops with exit code 1 and checks nothing else. In the library, `KeyRotationVerifier.Resolve` ignores such a list, so check `SealValid()` and the issuer first.
 - Use it to drop a compromised key that was rotated to, or to retire the root itself in favour of its successor.
-- Only the listed keys are removed. Keys that a revoked key rotated to stay trusted unless they are listed too.
+- Only the listed keys are removed. Keys that a revoked key rotated to stay trusted unless they are listed too, and the commands print a warning that names them. If a key was stolen, list every key it handed trust to that you don't know. There is no warning for a root that retired itself.
 
 ### Limits
 

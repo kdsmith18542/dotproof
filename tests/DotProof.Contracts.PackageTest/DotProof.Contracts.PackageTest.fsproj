@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Uses the DotProof.Contracts package the way another project would: from a package folder, with nothing else referenced and
+    with the FSharp.Core that the SDK picks. As with DotProof.PackageTest, it is not in DotProof.slnx, nuget.config takes both
+    packages only from artifacts/packages, and artifacts/package-cache must go after packing the same version again.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotProof.Contracts" Version="[$(Version)]" />
+  </ItemGroup>
+
+</Project>

@@ -50,7 +50,7 @@ internal sealed partial class Commands
     private int Link()
     {
         string output = Output("--out", "the link file to write");
-        SealedReceipt previous = ReadFile(Need("--previous", "the earlier receipt"), ReceiptFile.Read), next = ReadFile(Need("--next", "the later receipt"), ReceiptFile.Read);
+        SealedReceipt previous = ReadFile(Need("--previous", "the earlier receipt"), ReceiptFile.Read, MaxLargeFile), next = ReadFile(Need("--next", "the later receipt"), ReceiptFile.Read, MaxLargeFile);
         ReceiptSigningKey key = SigningKey();
         SealedReceiptLink link = key.Seal(new ReceiptLink(previous.Chain.HeadHash(), next.Chain.HeadHash()));
         WriteOutput(output, ReceiptFile.WriteReceiptLink(link));
