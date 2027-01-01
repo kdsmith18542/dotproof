@@ -232,7 +232,7 @@ dotproof plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memo
 | `--memory BYTES` | the memory budget |
 | `--max-macs N` | the most multiply-adds the run may do |
 | `--sampling` | plan for a temperature above 0 |
-| `--threads N` | the number of threads |
+| `--threads N` | the number of threads (default: 1); each needs a little memory, so give the same as for the run |
 
 ## verify-manifest
 

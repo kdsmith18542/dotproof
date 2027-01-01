@@ -35,7 +35,7 @@ dotproof verify --trust keys/public-key.json \
   --manifest smollm2.manifest.json --tiles smollm2-tiles --memory 64m gravity.receipt.json
 ```
 
-- **Smallest budget.** The embedding, and the output matrix if the model doesn't share it, always stay in memory. @@MIN@@
+- **Smallest budget.** The embedding, and the output matrix if the model doesn't share it, always stay in memory. The run above needs at least about 36.2 MB, instead of the 135 MB of the whole int8 model. As [below](#the-planner), that counts DotProof's own arrays. In one test, the whole process used about 150 MB with that budget and 300 MB with the model's files.
 - **Splitting.** `tiles` needs memory for the whole int8 model, about one byte per parameter. Only running it from tiles needs less.
 - **Settings.** The manifest fixes 16-bit activations unless you pass `--activations 8`, and keeps the stop tokens from `config.json`.
 
