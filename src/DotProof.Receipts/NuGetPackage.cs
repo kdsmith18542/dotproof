@@ -20,6 +20,7 @@ public sealed record NuGetPackage(string Version, string Commit, ReleasePackage 
     private const int MaxNuspec = 1 << 20;
 
     private const int LocalHeader = 30, CentralHeader = 46, EndRecord = 22;
+    private const int CommonHeader = 26; // what both headers have: from the version needed to the length of the extra field
 
     /// <summary>Reads a .nupkg file's bytes. Throws <see cref="InvalidDataException"/> if it isn't a package that a release can hold.</summary>
     public static NuGetPackage Read(byte[] file)
@@ -87,7 +88,7 @@ public sealed record NuGetPackage(string Version, string Commit, ReleasePackage 
     /// <summary>
     /// The package as it was before it was signed, or null if it has no signature. Signing puts one stored file at the end of
     /// the archive and its entry at the end of the directory, and changes nothing else, so taking both out gives the bytes that
-    /// were signed. A signature anywhere else, or an archive in another form, is refused.
+    /// were signed. A signature anywhere else, one with a comment or extra field, or an archive in another form, is refused.
     /// </summary>
     private static byte[]? WithoutSignature(byte[] file)
     {
@@ -108,11 +109,13 @@ public sealed record NuGetPackage(string Version, string Commit, ReleasePackage 
             if (!IsSignature(b.Slice(at + CentralHeader, nameLength))) { at = next; continue; }
 
             long stored = U32(b, at + 20), local = U32(b, at + 42);
-            if (i != count - 1 || next != end || U16(b, at + 8) != 0 || U16(b, at + 10) != 0 || U32(b, at + 24) != stored
+            // A comment or an extra field could hold a ZIP64 end record, which makes some readers use another directory.
+            if (i != count - 1 || next != end || next != at + CentralHeader + nameLength || U16(b, at + 8) != 0 || U16(b, at + 10) != 0 || U32(b, at + 24) != stored
                 || local + LocalHeader > start || U32(b, (int)local) != 0x04034b50
                 || U16(b, (int)local + 26) != nameLength || local + LocalHeader + nameLength > start || !IsSignature(b.Slice((int)local + LocalHeader, nameLength))
-                || local + LocalHeader + nameLength + U16(b, (int)local + 28) + stored != start)
-                throw new InvalidDataException($"The package's {SignatureFile} isn't where NuGet puts it.");
+                || local + LocalHeader + nameLength + stored != start
+                || !b.Slice((int)local + 4, CommonHeader).SequenceEqual(b.Slice(at + 6, CommonHeader)))
+                throw new InvalidDataException($"The package's {SignatureFile} isn't where or how NuGet puts it.");
 
             // The files, then the directory, then the end record, which has the directory's new size and place.
             int directory = at - (int)start;

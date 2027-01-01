@@ -121,7 +121,7 @@ public static partial class ReleaseFormat
     }
 
     // \z, because $ would also allow a line feed at the end.
-    [GeneratedRegex(@"\A(?=.{1,64}\z)[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z")]
+    [GeneratedRegex(@"\A(?=.{1,128}\z)[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z")]
     private static partial Regex VersionPattern();
 
     [GeneratedRegex(@"\A([0-9a-f]{40}|[0-9a-f]{64})\z")]
