@@ -68,6 +68,25 @@ Keep `keys/signing-key.json` private. Give `keys/public-key.json` to the people 
 
 To use DotProof from C#, see the [library example](src/DotProof/README.md#record-and-verify). To write contracts for tool calls in F#, see [DotProof.Contracts](src/DotProof.Contracts/README.md).
 
+## Check a real run
+
+You can check someone else's run without having the model. This one is 64 tokens from [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), and its files are on [dotproof.smitech.cc](https://dotproof.smitech.cc/). In an empty folder:
+
+```sh
+# Download the receipt, the list of the model's tiles and the public key that signed both
+curl -LO https://dotproof.smitech.cc/smollm2-135m/gravity.receipt.json
+curl -LO https://dotproof.smitech.cc/smollm2-135m/smollm2.manifest.json
+curl -LO https://dotproof.smitech.cc/smollm2-135m/public-key.json
+
+# Download the model's tiles (136 MB) and recompute every step
+dotproof verify --trust public-key.json --manifest smollm2.manifest.json \
+  --tiles https://dotproof.smitech.cc/smollm2-135m/tiles --download-dir tiles gravity.receipt.json
+```
+
+It ends with `All 1 receipt(s) verified: every step was recomputed.` The download can take a minute or more. Run the command again and it uses the tiles in `tiles/`, which you can delete when you're done.
+
+The key comes from the same server as the receipt, so the signatures don't tell you who made this run. The replay shows that the model in the manifest really produced these tokens. For a receipt that matters, get the signer's key another way. [Tiles from a web server](docs/tiles.md#tiles-from-a-web-server) explains what the server sees and how to publish a model yourself.
+
 ## Supported models
 
 | Model | Files | Notes |
