@@ -224,7 +224,8 @@ public sealed class WebTileTests(ToolTests.Workspace workspace) : IClassFixture<
         }))
         {
             Assert.Contains("no answer in time", Assert.ThrowsAny<IOException>(() => Read(server, timeout: 0.3)).Message);
-            Assert.Equal(4, server.Asked.Count);
+            // A line for each attempt that is tried again. A busy server may not see an attempt before it is given up, so its count can be lower.
+            Assert.Equal(3, _log.Count);
             stop.Set();
         }
         Kept(false);
