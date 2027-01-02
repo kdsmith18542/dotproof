@@ -57,7 +57,12 @@ internal sealed partial class Commands
         foreach (string file in _options.Files)
         {
             VerifyResult result;
-            try { result = ManifestVerifier.Verify(ManifestFile.Read(Text(ReadBytes(file, MaxLargeFile))), new ManifestVerifyOptions(trusted, store)); }
+            try
+            {
+                SealedManifest manifest = ManifestFile.Read(Text(ReadBytes(file, MaxLargeFile)));
+                if (manifest.Manifest.CheckLayout() is null) FetchTiles(manifest.Manifest, long.MaxValue); // another layout is refused without reading tiles
+                result = ManifestVerifier.Verify(manifest, new ManifestVerifyOptions(trusted, store));
+            }
             catch (Exception e) when (IsBadContent(e)) { result = Failed("read", e.Message); }
             if (!result.Passed) failed++;
             Report(file, result);

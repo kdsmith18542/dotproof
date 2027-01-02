@@ -52,6 +52,7 @@ internal sealed partial class Commands
             BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(MemoryBudget()));
             PrintPlan(m, run, plan);
             if (!plan.Fits) return 1;
+            FetchTiles(m, MemoryBudget());
             ReceiptModel model = ReceiptModel.FromManifest(manifest, store, plan.ResidentLayers);
             chain = Recorder.Record(model, prompt, steps, temperature, seed, Stops(m.StopTokens), path, threads, plan.PrefillChunk);
             var weights = (TiledWeights)model.Model;
@@ -157,6 +158,7 @@ internal sealed partial class Commands
                 BudgetPlan plan = BudgetPlanner.Plan(m, run, new Budget(memory));
                 if (!plan.Fits) return Failed("memory", $"can't replay within the budget: {plan.Reason}");
                 _out.WriteLine($"{plan.ResidentLayers} of {m.Config.Layers} layers in memory, {(run.Replay ? "" : "prompt ")}batches of {plan.PrefillChunk}, {plan.Memory.Total} bytes");
+                FetchTiles(m, memory);
                 model = ReceiptModel.FromManifest(manifest, store!, plan.ResidentLayers);
                 chunk = plan.PrefillChunk;
             }

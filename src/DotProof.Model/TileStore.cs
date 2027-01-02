@@ -50,7 +50,7 @@ public sealed class DirectoryTileStore : ITileStore
         string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllBytes(temp, payload.ToArray());
+            File.WriteAllBytes(temp, payload);
             File.Move(temp, path, overwrite: true);
         }
         catch
