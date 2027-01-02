@@ -70,6 +70,6 @@ The exit code is 0 for success, 1 if a check failed, a run doesn't fit its budge
 - Signatures alone show who vouched for a run. Only running the model again shows that it is true, so `--replay none` proves less than a replay.
 - A receipt shows what the model computed for a prompt. It doesn't show who wrote the prompt.
 - A signing key is saved as plain text unless you encrypt it with `--password-env`.
-- Only `stamp` and `upgrade` use the network.
+- Only `stamp`, `upgrade` and `--tiles` with an https address use the network. A server of tiles sees which ones you download, and so which model you use.
 
 Apache License 2.0. The package includes BouncyCastle; see `THIRD-PARTY-NOTICES.txt`.

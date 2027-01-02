@@ -824,6 +824,12 @@ public sealed class ToolTests : IClassFixture<ToolTests.Workspace>
     [InlineData("Unknown option --force for upgrade", "upgrade --force @file.receipt.json")]
     [InlineData("Unknown option --force for verify", "verify " + Trust + " --replay none --force @file.receipt.json")]
     [InlineData("--tile-cache needs --tiles", "verify-manifest " + Trust + " --tile-cache 1m @manifest.json")]
+    [InlineData("--download-dir needs --tiles", "verify-manifest " + Trust + " --download-dir @d @manifest.json")]
+    [InlineData("--download-dir needs --tiles with an https address", "verify-manifest " + Trust + " --tiles @tiles --download-dir @d @manifest.json")]
+    [InlineData("--download-dir needs --manifest", "record --key @keys/signing-key.json --out @x.json --synthetic --tokens 1 --download-dir @d")]
+    [InlineData("--download-dir needs a replay", "verify " + Trust + " --replay none --download-dir @d @file.receipt.json")]
+    [InlineData("is not a directory or an https address", "verify-manifest " + Trust + " --tiles http://example.org/tiles @manifest.json")]
+    [InlineData("is not a directory or an https address", "verify-manifest " + Trust + " --tiles file:///tiles @manifest.json")]
     [InlineData("--tokens and --prompt-tokens can't be used together", "plan --manifest @manifest.json --memory 1g --tokens 1 --prompt-tokens 2")]
     // Values that make no sense.
     [InlineData("--replay is full, spot, steps or none", "verify " + Trust + " --replay some @file.receipt.json")]

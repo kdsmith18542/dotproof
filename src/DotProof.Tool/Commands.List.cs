@@ -23,9 +23,12 @@ internal sealed partial class Commands
     private static readonly Option Config = new("--config", "FILE", "config.json of a Hugging Face Llama or Qwen3 model");
     private static readonly Option Synthetic = new("--synthetic", null, "a small built-in test model with random weights; needs no download");
 
+    private static readonly Option DownloadDir = new("--download-dir", "DIR", "with --tiles URL: where to keep downloaded tiles (default: dotproof/tiles in your cache directory)");
+
     private static readonly OptionGroup FromTiles = new("Running from tiles, with --manifest",
         new("--manifest", "FILE", "signed manifest of a model that was split with the tiles command"),
-        new("--tiles", "DIR", "directory that holds its tiles"),
+        new("--tiles", "DIR|URL", "directory or https address that holds its tiles"),
+        DownloadDir,
         new("--memory", "BYTES", "memory budget, such as 200k, 64m or 2g (default: no limit)"),
         new("--tile-cache", "BYTES", "keep recently used tiles in memory, up to this size"));
 
@@ -214,10 +217,11 @@ internal sealed partial class Commands
             "Exits with code 1 if the run doesn't fit."),
 
         new("verify-manifest", "Check a manifest's signatures and, with --tiles, every tile.",
-            "--trust FILE [--tiles DIR] [OPTIONS] MANIFEST...",
+            "--trust FILE [--tiles DIR|URL] [OPTIONS] MANIFEST...",
             [new("Options",
                 new("--trust", "FILE", "public key of the signer"),
-                new("--tiles", "DIR", "also read every tile in this directory and check it"),
+                new("--tiles", "DIR|URL", "also read every tile in this directory or at this https address and check it"),
+                DownloadDir,
                 new("--tile-cache", "BYTES", "with --tiles: keep recently used tiles in memory, up to this size"),
                 Rotations, Revocations, Verbose)],
             ["verify-manifest --trust keys/public-key.json --tiles tiles story.manifest.json"], c => c.VerifyManifest(), Files: true),
