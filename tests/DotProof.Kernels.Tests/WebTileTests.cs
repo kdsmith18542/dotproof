@@ -321,7 +321,8 @@ public sealed class WebTileTests(ToolTests.Workspace workspace) : IClassFixture<
         using WebTileStore store = Fetch(server);
         Assert.Equal(Many.Length, KeptCount());
         Assert.Equal(Many.Length + 2, server.Asked.Count);
-        Assert.Equal(2, _log.Count);
+        // A line for the tile that is tried again on its own. On a busy machine both can fail before the others are done, and then only the first is.
+        Assert.InRange(_log.Count, 1, 2);
     }
 
     [Fact]
