@@ -356,7 +356,7 @@ public sealed class WebTileTests(ToolTests.Workspace workspace) : IClassFixture<
             else Send(c, new byte[length]);
         });
         using WebTileStore store = Fetch(server);
-        Assert.InRange(KeptCount(), 15, 15 + WebTileStore.MostAtOnce - 1); // every tile before it, and those that were on their way
+        Assert.InRange(KeptCount(), 15, Many.Length - 1); // every tile before it, and those that arrived before it was known to be wrong
         Assert.False(File.Exists(Path.Combine(_keep, bad[1..])));
         Assert.Equal(length, store.Read(SHA256.HashData(Many[15]), new byte[1000]));
         Assert.Empty(_log);

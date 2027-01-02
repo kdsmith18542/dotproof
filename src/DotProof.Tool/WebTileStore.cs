@@ -134,9 +134,9 @@ internal sealed class WebTileStore : ITileStore, IDisposable
             {
                 if (stop || failed is not var ((id, bytes), why)) return;
                 if (limit > 1) most = limit / 2; // a tile that failed on its own says nothing about how many the server takes
-                (limit, failed) = (1, null);
                 byte[] into = free.Peek();
                 stop = !Keep(id, into.AsSpan(0, bytes), Download(Convert.ToHexStringLower(id), into, bytes, why));
+                (limit, failed) = (Math.Min(2, most), null); // as after the first tile
                 continue;
             }
 
