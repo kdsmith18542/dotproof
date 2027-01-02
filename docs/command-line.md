@@ -56,13 +56,14 @@ An option that is unknown, repeated or without its value gives code 2. So does o
 | `--model FILE --tokenizer FILE` | a llama2.c model |
 | `--model FILE --config FILE --tokenizer FILE` | a Hugging Face Llama or Qwen3: a `.safetensors` file, or the `model.safetensors.index.json` of [weights in several files](models.md#weights-in-several-files) |
 | `--synthetic` | a small built-in test model with random weights, which needs no download |
-| `--manifest FILE --tiles DIR` | a model split with [`tiles`](#tiles) |
+| `--manifest FILE --tiles DIR\|URL` | a model split with [`tiles`](#tiles), from a directory or an [https address](tiles.md#tiles-from-a-web-server) |
 
 With `--manifest`, these also apply:
 
 | Option | Meaning |
 | --- | --- |
 | `--memory BYTES` | the memory budget (default: no limit) |
+| `--download-dir DIR` | with an address, where to [keep downloaded tiles](tiles.md#tiles-from-a-web-server) (default: `dotproof/tiles` in your cache directory) |
 | `--tile-cache BYTES` | keep recently used tiles in memory, up to this size |
 
 [Tiles and memory budgets](tiles.md) explains the concepts.
@@ -270,7 +271,7 @@ dotproof stamp story.receipt.json
 dotproof upgrade story.receipt.json.ots
 ```
 
-`--calendars URL,URL` names calendars. `stamp` uses them instead of the public ones. `upgrade` asks them as well as the public ones, but only if the timestamp waits for them. These are the only two commands that use the network.
+`--calendars URL,URL` names calendars. `stamp` uses them instead of the public ones. `upgrade` asks them as well as the public ones, but only if the timestamp waits for them. Besides these two commands, only [`--tiles` with an address](tiles.md#tiles-from-a-web-server) uses the network.
 
 `upgrade` sends each request once and at most 32 for each file, because a file from someone else can name any number of them. A timestamp made by `stamp` needs four. Calendars named with `--calendars` count towards the 32 and are asked first. `upgrade` says how many requests it skipped.
 
@@ -317,13 +318,13 @@ dotproof plan --manifest story.manifest.json --prompt-tokens 5 --steps 48 --memo
 
 ## verify-manifest
 
-Checks a manifest's signatures and layout, and every tile when `--tiles` is given.
+Checks a manifest's signatures and layout, and every tile when `--tiles` is given, with a directory or an [https address](tiles.md#tiles-from-a-web-server).
 
 ```sh
 dotproof verify-manifest --trust keys/public-key.json --tiles tiles story.manifest.json
 ```
 
-It also takes `--tile-cache`, `--rotations`, `--revocations` and `--verbose`.
+It also takes `--download-dir`, `--tile-cache`, `--rotations`, `--revocations` and `--verbose`.
 
 ## check-contract
 

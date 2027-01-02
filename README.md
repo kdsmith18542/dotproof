@@ -11,7 +11,7 @@ DotProof runs Llama-type models and Qwen3 with integer arithmetic only, so x64, 
 - **Bit-exact inference.** Integer kernels with vector paths for x64, Arm64 and WebAssembly, all giving identical results.
 - **Signed receipts.** Each receipt carries both an ML-DSA-65 (post-quantum) and an Ed25519 signature, and both must be valid.
 - **Replay verification.** Recompute a whole run, a few chosen steps, or check the signatures alone.
-- **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte.
+- **Runs within a memory budget.** Models can be split into hashed tiles and streamed, with a signed manifest that pins every byte. The tiles can come from any web server.
 - **Exact vectors for search.** Turn texts into vectors that anyone can recompute, bit for bit, with a [signed receipt](docs/receipts.md#receipts-for-vectors) to check them against.
 - **Contracts for tool calls.** Plan an agent's tool calls in F#, and check what they can cost and send before anything runs.
 - **Key management and timestamps.** Encrypted keys, key rotation, revocation, linked receipts and OpenTimestamps proofs.
@@ -97,7 +97,7 @@ Signatures alone show who vouched for a run. Only a replay shows that the run is
 - Models must be Llama-type or dense Qwen3. Of the Qwen3 models, only 0.6B has been tested.
 - Four kinds of Hugging Face tokenizer are supported: SmolLM2's, Llama 2's, Llama 3's and Qwen3's. Scaled rotary embeddings, which Llama 3.1 and later use, aren't.
 - Splitting a model into tiles needs memory for the whole int8 model. Running it from them doesn't.
-- Tiles are read from a local directory or from memory. There is no network store.
+- Tiles from a web server are downloaded one at a time, and [the server sees which ones](docs/tiles.md#tiles-from-a-web-server).
 - Revocation lists are files you pass to the verifier. DotProof doesn't fetch or expire them.
 
 ## Documentation

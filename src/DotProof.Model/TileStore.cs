@@ -48,8 +48,16 @@ public sealed class DirectoryTileStore : ITileStore
         // Keep a tile already there only if it is intact; otherwise replace it.
         if (File.Exists(path) && SHA256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(id)) return;
         string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-        File.WriteAllBytes(temp, payload.ToArray());
-        File.Move(temp, path, overwrite: true);
+        try
+        {
+            File.WriteAllBytes(temp, payload.ToArray());
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temp); // a full disk, for example, would otherwise keep part of the tile
+            throw;
+        }
     }
 }
 

@@ -92,19 +92,41 @@ internal sealed partial class Commands
         return (manifest, OpenTiles());
     }
 
-    // The tile directory, with the --tile-cache in front of it when given.
+    private const string WhereTilesAre = "the directory or https address that holds the tiles";
+
+    private WebTileStore? _web;
+
+    // The tiles' directory or web address, with the --tile-cache in front of it when given.
     private ITileStore OpenTiles()
     {
-        string dir = Need("--tiles", "the directory that holds the tiles");
-        if (!Directory.Exists(dir)) throw new DirectoryNotFoundException($"There is no directory {dir}.");
-        var store = new DirectoryTileStore(dir);
+        string from = Need("--tiles", WhereTilesAre);
+        ITileStore store;
+        if (IsWeb(from))
+        {
+            if (OperatingSystem.IsBrowser()) throw new ArgumentException("--tiles with an address needs the network; run it outside WebAssembly.");
+            if (!WebTileStore.IsAddress(from)) throw new ArgumentException($"--tiles value {from} is not a directory or an https address.");
+            string keep = _options.Value("--download-dir") ?? WebTileStore.DefaultDirectory()
+                ?? throw new ArgumentException("--download-dir is required: there is no home directory to keep downloaded tiles in.");
+            store = _web = new WebTileStore(from, keep, _out.WriteLine);
+            _out.WriteLine($"Tiles from {from}, kept in {keep}");
+        }
+        else
+        {
+            OnlyWith("--tiles with an https address", false, "--download-dir");
+            if (!Directory.Exists(from)) throw new DirectoryNotFoundException($"There is no directory {from}.");
+            store = new DirectoryTileStore(from);
+        }
         return Given("--tile-cache") ? new CachingTileStore(store, Bytes("--tile-cache")) : store;
     }
+
+    private static bool IsWeb(string tiles) => tiles.Contains("://", StringComparison.Ordinal);
 
     private long MemoryBudget() => Given("--memory") ? Bytes("--memory") : long.MaxValue;
 
     private void PrintCache(ITileStore? store)
     {
+        if (_web is not null && !OperatingSystem.IsBrowser())
+            _out.WriteLine($"Downloaded {_web.TilesDownloaded} tiles ({_web.BytesDownloaded} bytes); read {_web.TilesFromDisk} from {_web.Directory}");
         if (store is CachingTileStore c)
             _out.WriteLine($"Tile cache: {c.Hits} hits, {c.UnderlyingTilesRead} tiles ({c.UnderlyingBytesRead} bytes) read from the store, {c.CachedBytes} of {c.CapacityBytes} bytes cached");
     }

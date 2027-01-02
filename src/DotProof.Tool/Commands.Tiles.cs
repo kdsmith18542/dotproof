@@ -48,7 +48,7 @@ internal sealed partial class Commands
     private int VerifyManifest()
     {
         if (_options.Files.Count == 0) throw new ArgumentException("verify-manifest needs at least one manifest file.");
-        OnlyWith("--tiles", Given("--tiles"), "--tile-cache");
+        OnlyWith("--tiles", Given("--tiles"), "--download-dir", "--tile-cache");
         ReceiptPublicKey root = TrustedKey();
         IReadOnlyList<ReceiptPublicKey> trusted = ResolveTrust(root);
         ITileStore? store = Given("--tiles") ? OpenTiles() : null;

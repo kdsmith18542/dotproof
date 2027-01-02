@@ -13,11 +13,11 @@ internal sealed partial class Commands
         Need("--key", "the signing key");
         CheckModelChoice(ModelChoices);
         bool tiled = Given("--manifest");
-        OnlyWith("--manifest", tiled, "--tiles", "--memory", "--tile-cache", "--trust", "--rotations", "--revocations");
+        OnlyWith("--manifest", tiled, "--tiles", "--download-dir", "--memory", "--tile-cache", "--trust", "--rotations", "--revocations");
         OnlyWith("--model or --manifest", Given("--model") || tiled, "--tokenizer");
         if (tiled)
         {
-            Need("--tiles", "the directory that holds the tiles");
+            Need("--tiles", WhereTilesAre);
             if (Given("--activations")) throw new ArgumentException("--activations can't be used with --manifest, which fixes the activation rounding.");
         }
         NotTogether("--prompt", "--tokens");
@@ -89,14 +89,14 @@ internal sealed partial class Commands
         if (replay == "none")
         {
             OnlyWith("a replay, and --replay none runs no model", false,
-                [.. ModelChoices, "--tokenizer", "--config", "--tiles", "--memory", "--tile-cache", "--path", "--threads"]);
+                [.. ModelChoices, "--tokenizer", "--config", "--tiles", "--download-dir", "--memory", "--tile-cache", "--path", "--threads"]);
         }
         else
         {
             CheckModelChoice(ModelChoices, ", or check only the signatures with --replay none");
-            OnlyWith("--manifest", tiled, "--tiles", "--memory", "--tile-cache");
+            OnlyWith("--manifest", tiled, "--tiles", "--download-dir", "--memory", "--tile-cache");
             OnlyWith("--model", Given("--model"), "--tokenizer");
-            if (tiled) Need("--tiles", "the directory that holds the tiles");
+            if (tiled) Need("--tiles", WhereTilesAre);
         }
         OnlyWith("--timestamps", Given("--timestamps"), "--blocks", "--min-difficulty");
         OnlyWith("--blocks", Given("--blocks"), "--timestamps");

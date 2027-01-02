@@ -43,10 +43,7 @@ internal sealed class Calendars : IDisposable
     {
         foreach (string url in named)
         {
-            // Plain http only to this machine, for someone who runs a calendar of their own.
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? u) || !(u.Scheme == Uri.UriSchemeHttps || (u.Scheme == Uri.UriSchemeHttp && u.IsLoopback))
-                || u.Query.Length > 0 || u.Fragment.Length > 0 || u.UserInfo.Length > 0)
-                throw new ArgumentException($"--calendars value {url} is not an https address.");
+            if (!WebTileStore.IsAddress(url)) throw new ArgumentException($"--calendars value {url} is not an https address.");
         }
         _named = [.. named.Select(Trim)];
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.opentimestamps.v1"));

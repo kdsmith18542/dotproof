@@ -210,7 +210,7 @@ public class TimestampTests
     }
 
     // Starts a web server on this machine, on the first of a few ports that is free.
-    private static (HttpListener Server, string Url) Listen()
+    internal static (HttpListener Server, string Url) Listen()
     {
         for (int port = 23117; ; port += 7)
         {
