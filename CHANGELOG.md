@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `record`, `verify` and `verify-manifest` download up to eight tiles at once from an https address, before the run starts. The downloads stay within `--memory`, and fewer run at once when a server or connection can't keep up. See [Tiles from a web server](https://github.com/kdsmith18542/dotproof/blob/main/docs/tiles.md#tiles-from-a-web-server).
+
 ## 0.1.0-preview.6
 
 Signed receipts for search vectors, and tiles from a web server.

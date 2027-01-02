@@ -119,6 +119,12 @@ internal sealed partial class Commands
         return Given("--tile-cache") ? new CachingTileStore(store, Bytes("--tile-cache")) : store;
     }
 
+    // Downloads the tiles that aren't on disk yet, before a run that reads all of them takes its memory.
+    private void FetchTiles(ModelManifest m, long memory)
+    {
+        if (_web is not null && !OperatingSystem.IsBrowser()) _web.Fetch(m.AllTiles().Select(t => (t.Id, t.Span.Bytes)), memory);
+    }
+
     private static bool IsWeb(string tiles) => tiles.Contains("://", StringComparison.Ordinal);
 
     private long MemoryBudget() => Given("--memory") ? Bytes("--memory") : long.MaxValue;

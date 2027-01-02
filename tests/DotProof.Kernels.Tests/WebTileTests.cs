@@ -258,6 +258,110 @@ public sealed class WebTileTests(ToolTests.Workspace workspace) : IClassFixture<
         Kept(true);
     }
 
+    // Small tiles of the same size, each different.
+    private static readonly byte[][] Many = [.. Enumerable.Range(0, 40).Select(i => Enumerable.Range(0, 1000).Select(j => (byte)(i + j * 7)).ToArray())];
+
+    private static byte[]? Find(HttpListenerContext c) => Many.FirstOrDefault(t => c.Request.Url!.AbsolutePath == "/" + Convert.ToHexStringLower(SHA256.HashData(t)));
+
+    private WebTileStore Fetch(Server server, long memory = long.MaxValue)
+    {
+        var store = new WebTileStore(server.Url, _keep, _log.Add, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(1));
+        // Each is listed twice, as the tiles of an embedding that is also the classifier are.
+        try { store.Fetch(Many.Concat(Many).Select(t => (SHA256.HashData(t), t.Length)), memory); }
+        catch { store.Dispose(); throw; }
+        return store;
+    }
+
+    private int KeptCount() => Directory.Exists(_keep) ? Directory.GetFiles(_keep).Length : 0;
+
+    [Theory]
+    [InlineData(long.MaxValue, 8, false)]
+    [InlineData(long.MaxValue, 8, true)] // a failure before there are others doesn't make it slower
+    [InlineData(3999, 3, false)] // no room for a fourth
+    [InlineData(10, 1, false)]
+    public void Tiles_are_downloaded_together_within_the_memory(long memory, int most, bool failsAtFirst)
+    {
+        var gate = new object();
+        int waiting = 0, answered = 0, peak = 0;
+        bool stuck = false;
+        int failures = failsAtFirst ? 1 : 0, left = failures;
+        using var server = new Server(c =>
+        {
+            lock (gate)
+            {
+                if (left > 0) { left--; c.Response.StatusCode = 503; return; }
+                peak = Math.Max(peak, ++waiting);
+                Monitor.PulseAll(gate);
+                // Answers one request at a time, and only once as many wait as the client should have on their way by then.
+                while (waiting < Math.Min(Math.Min(most, answered + 1), Many.Length - answered))
+                    if (!Monitor.Wait(gate, TimeSpan.FromSeconds(30))) { stuck = true; break; }
+                waiting--;
+                answered++;
+            }
+            Send(c, Find(c)!);
+        });
+        using WebTileStore store = Fetch(server, memory);
+        Assert.False(stuck);
+        Assert.Equal(most, peak);
+        Assert.Equal(Many.Length + failures, server.Asked.Count);
+        Assert.Equal(Many.Length, KeptCount());
+        Assert.Equal((Many.Length, 1000L * Many.Length), (store.TilesDownloaded, store.BytesDownloaded));
+        Assert.Equal(failures, _log.Count);
+    }
+
+    [Fact]
+    public void A_download_that_fails_among_others_is_tried_again()
+    {
+        int asked = 0;
+        using var server = new Server(c =>
+        {
+            if (Interlocked.Increment(ref asked) is 12 or 25) c.Response.StatusCode = 503;
+            else Send(c, Find(c)!);
+        });
+        using WebTileStore store = Fetch(server);
+        Assert.Equal(Many.Length, KeptCount());
+        Assert.Equal(Many.Length + 2, server.Asked.Count);
+        Assert.Equal(2, _log.Count);
+    }
+
+    [Fact]
+    public void An_interrupted_download_goes_on_with_the_missing_tiles()
+    {
+        int asked = 0;
+        using (var server = new Server(c =>
+        {
+            if (Interlocked.Increment(ref asked) > 20) c.Response.StatusCode = 403;
+            else Send(c, Find(c)!);
+        }))
+            Assert.Contains("it answered 403", Assert.Throws<IOException>(() => Fetch(server)).Message);
+        Assert.Equal(20, KeptCount()); // those on their way at the failure are kept too
+
+        using var better = new Server(c => Send(c, Find(c)!));
+        using WebTileStore store = Fetch(better);
+        Assert.Equal(20, better.Asked.Count);
+        Assert.Equal(Many.Length, KeptCount());
+    }
+
+    [Theory]
+    [InlineData(-1)] // not there
+    [InlineData(1000)] // other content
+    [InlineData(5000)] // too long
+    public void A_wrong_tile_among_others_is_left_to_the_reader(int length)
+    {
+        string bad = "/" + Convert.ToHexStringLower(SHA256.HashData(Many[15]));
+        using var server = new Server(c =>
+        {
+            if (c.Request.Url!.AbsolutePath != bad) Send(c, Find(c)!);
+            else if (length < 0) c.Response.StatusCode = 404;
+            else Send(c, new byte[length]);
+        });
+        using WebTileStore store = Fetch(server);
+        Assert.InRange(KeptCount(), 15, 15 + WebTileStore.MostAtOnce - 1); // every tile before it, and those that were on their way
+        Assert.False(File.Exists(Path.Combine(_keep, bad[1..])));
+        Assert.Equal(length, store.Read(SHA256.HashData(Many[15]), new byte[1000]));
+        Assert.Empty(_log);
+    }
+
     [Theory]
     [InlineData("https://example.org/tiles", true)]
     [InlineData("http://localhost:8000/tiles", true)]

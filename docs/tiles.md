@@ -60,8 +60,7 @@ To publish a model, upload the directory that `tiles` wrote to any static web se
 - **The server sees what you download.** The ids show which model you use, and the requests show your IP address and when you ran it. If the server redirects to another one, that one sees the same. The prompt, the receipt and the output are never sent.
 - **Downloaded tiles stay on disk.** Each is downloaded once, however often a small memory budget reads it again. They go to `dotproof/tiles` in your cache directory: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. `--download-dir DIR` picks another directory. They take about as much space as the int8 model, and DotProof never deletes them. You can delete them at any time.
 - **Slow and failing servers.** DotProof waits up to 30 seconds for an answer and for each further part of a tile. A tile must also arrive at 16 KiB per second or more, after the first 30 seconds. After a timeout, a broken connection or an answer such as 503, it tries again up to three times, and waits longer each time. It stops reading when a server sends more than the tile's size. If a command gives up, run it again and it continues with the tiles it has.
-
-Tiles are downloaded one at a time, so the first run from a distant server can take a while. Larger tiles need fewer requests.
+- **Several at a time.** The tiles that aren't on disk yet are downloaded before the run starts, up to eight at once. Fewer are downloaded at once if eight wouldn't fit in `--memory` or in 16 MiB. When a download fails among others, DotProof halves the number, so a server that limits connections ends up with one at a time.
 
 ## Tile stores in the library
 
@@ -87,7 +86,7 @@ Given a manifest, a run and a budget, the planner:
 
 It predicts the bytes held, the multiply-adds done and the bytes read from the store for the longest possible run. If the run doesn't fit, it reports how much memory the smallest plan needs. With `--max-macs`, it reports how many tokens fit. Every plan gives the same result.
 
-Memory counts DotProof's own large arrays. The .NET runtime, the tokenizer, the manifest, the tile cache and a buffer for downloading one tile come on top.
+Memory counts DotProof's own large arrays. The .NET runtime, the tokenizer, the manifest and the tile cache come on top. So does a buffer for one tile when a damaged tile on disk is downloaded again.
 
 When two or more layers are streamed, each is read from the store again on every pass. A full verification puts generated tokens in batches too, so it needs fewer passes than recording.
 

@@ -8,7 +8,8 @@ namespace DotProof.Tools;
 /// <summary>
 /// Tiles on a web server, each at the address followed by a slash and the tile's id, which is how any server shows a directory of
 /// tiles. Every tile that arrives intact is kept in a directory, and asked for only once: a run that streams its layers reads
-/// them again on every pass.
+/// them again on every pass. <see cref="Fetch"/> downloads several at a time before a run starts; <see cref="Read"/> gets any that are
+/// still missing, one at a time.
 /// </summary>
 /// <remarks>
 /// Neither the server nor the directory is trusted. <see cref="TileReader"/> checks what this store returns, and the store itself
@@ -20,6 +21,10 @@ namespace DotProof.Tools;
 internal sealed class WebTileStore : ITileStore, IDisposable
 {
     private const int Attempts = 4;
+    /// <summary>The most tiles <see cref="Fetch"/> downloads at the same time, each on a connection of its own.</summary>
+    internal const int MostAtOnce = 8;
+    // The most memory for tiles on their way, so that large tiles don't take a lot of it: 8 of the default size take 2 MiB.
+    private const long MostBuffered = 16 << 20;
     // A tile must arrive at this rate at least, on top of the time limit, so a server can't hold a run up forever with a byte now and then.
     private const double LeastBytesPerSecond = 16 * 1024;
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(30);
@@ -33,6 +38,7 @@ internal sealed class WebTileStore : ITileStore, IDisposable
         Timeout = Timeout.InfiniteTimeSpan, // it wouldn't cover the body; Download has its own limits
     };
     private byte[] _buffer = [];
+    private long _tilesDownloaded, _bytesDownloaded; // counted by several downloads at once
 
     /// <param name="address">Where the tiles are: an address that <see cref="IsAddress"/> accepts.</param>
     /// <param name="directory">Where to keep the tiles; created with the first one.</param>
@@ -51,8 +57,8 @@ internal sealed class WebTileStore : ITileStore, IDisposable
     }
 
     public string Directory => _disk.Root;
-    public long TilesDownloaded { get; private set; }
-    public long BytesDownloaded { get; private set; }
+    public long TilesDownloaded => Interlocked.Read(ref _tilesDownloaded);
+    public long BytesDownloaded => Interlocked.Read(ref _bytesDownloaded);
     public long TilesFromDisk { get; private set; }
 
     /// <summary>
@@ -85,18 +91,85 @@ internal sealed class WebTileStore : ITileStore, IDisposable
             TilesFromDisk++;
             return length;
         }
-        length = Download(Convert.ToHexStringLower(id), destination.Length);
+        if (_buffer.Length < destination.Length) _buffer = new byte[destination.Length];
+        length = Download(Convert.ToHexStringLower(id), _buffer, destination.Length);
         if (length < 0) return -1;
         _buffer.AsSpan(0, (int)Math.Min(length, destination.Length)).CopyTo(destination);
-        // Anything else is left for the reader to refuse.
-        if (!Matches(id, destination, length)) return length;
-        try { _disk.Write(id, destination[..(int)length]); }
+        Keep(id, destination, length); // a tile that isn't right is left for the reader to refuse
+        return length;
+    }
+
+    /// <summary>
+    /// Downloads the tiles that aren't on disk yet, several at a time. The buffers for them stay within <paramref name="memory"/> and are
+    /// free again when this returns, so a run that starts afterwards can have all of it.
+    /// </summary>
+    /// <remarks>
+    /// It starts with one tile, and has one more on its way after each that arrives. After a failure it waits for the others and tries
+    /// that tile again on its own. If there were others, it then downloads at most half as many at once: a server that limits connections, or a slow line,
+    /// ends up with one at a time. It stops at a tile that is missing or wrong, which <see cref="Read"/> then finds again, so that the
+    /// reader says what is wrong. A file on disk that isn't its tile is left to <see cref="Read"/> too.
+    /// </remarks>
+    /// <param name="tiles">The tiles, in any order; one that is listed twice is downloaded once.</param>
+    /// <param name="memory">Bytes that the tiles on their way may take. One tile is always allowed.</param>
+    public void Fetch(IEnumerable<(byte[] Id, int Bytes)> tiles, long memory)
+    {
+        var seen = new HashSet<string>();
+        var left = new Stack<(byte[] Id, int Bytes)>(tiles.Where(t => seen.Add(Convert.ToHexStringLower(t.Id)) && !File.Exists(_disk.PathOf(t.Id))).Reverse());
+        if (left.Count == 0) return;
+        int largest = left.Max(t => t.Bytes);
+        int most = (int)Math.Clamp(Math.Min(memory, MostBuffered) / largest, 1, MostAtOnce);
+        int limit = 1;
+        var free = new Stack<byte[]>();
+        var running = new List<(Task<long> Task, (byte[] Id, int Bytes) Tile, byte[] Buffer)>();
+        ((byte[] Id, int Bytes) Tile, Exception Why)? failed = null;
+        bool stop = false;
+        while (true)
+        {
+            while (!stop && failed is null && running.Count < limit && left.TryPop(out var next))
+            {
+                byte[] into = free.TryPop(out byte[]? used) ? used : new byte[largest];
+                running.Add((DownloadOnce(Convert.ToHexStringLower(next.Id), into, next.Bytes), next, into));
+            }
+            if (running.Count == 0)
+            {
+                if (stop || failed is not var ((id, bytes), why)) return;
+                if (limit > 1) most = limit / 2; // a tile that failed on its own says nothing about how many the server takes
+                (limit, failed) = (1, null);
+                byte[] into = free.Peek();
+                stop = !Keep(id, into.AsSpan(0, bytes), Download(Convert.ToHexStringLower(id), into, bytes, why));
+                continue;
+            }
+
+            int i = Task.WaitAny([.. running.Select(r => r.Task)]);
+            (Task<long> done, (byte[] Id, int Bytes) tile, byte[] buffer) = running[i];
+            running.RemoveAt(i);
+            free.Push(buffer);
+            long length;
+            try { length = done.GetAwaiter().GetResult(); }
+            catch (TileException) { stop = true; continue; }
+            catch (Exception e) when (IsFailure(e))
+            {
+                // Only the first is tried again on its own. The others most likely failed for the same reason.
+                if (failed is null) failed = (tile, e);
+                else left.Push(tile);
+                continue;
+            }
+            if (!Keep(tile.Id, buffer.AsSpan(0, tile.Bytes), length)) stop = true;
+            else if (failed is null) limit = Math.Min(limit + 1, most);
+        }
+    }
+
+    // Keeps a tile that has arrived, or returns false if it isn't the right one.
+    private bool Keep(ReadOnlySpan<byte> id, Span<byte> tile, long length)
+    {
+        if (!Matches(id, tile, length)) return false;
+        try { _disk.Write(id, tile[..(int)length]); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Windows doesn't replace a file that is being read, such as by another command that has just downloaded the same tile.
-            if (!Matches(id, destination, _disk.Read(id, destination))) throw;
+            if (!Matches(id, tile, _disk.Read(id, tile))) throw;
         }
-        return length;
+        return true;
     }
 
     /// <summary>Tiles are made on this machine, so there is nothing to send.</summary>
@@ -113,29 +186,27 @@ internal sealed class WebTileStore : ITileStore, IDisposable
     }
 
     // Gets a tile of at most this many bytes into the buffer and returns its length, or -1 if the server doesn't have it. Tries
-    // again after a failure that may pass.
-    private long Download(string name, int most)
+    // again after a failure that may pass. The first attempt may already have been made, and have failed.
+    private long Download(string name, byte[] buffer, int most, Exception? failed = null)
     {
-        if (_buffer.Length < most) _buffer = new byte[most];
         TimeSpan wait = _firstWait;
         for (int attempt = 1; ; attempt++, wait *= 2)
         {
-            string reason;
-            bool mayPass = true;
-            TimeSpan asked = TimeSpan.Zero;
-            try
+            if (failed is null)
             {
                 // The requests are asynchronous because a synchronous read of a body can't be given a time limit.
-                return DownloadOnce(name, most).GetAwaiter().GetResult();
+                try { return DownloadOnce(name, buffer, most).GetAwaiter().GetResult(); }
+                catch (Exception e) when (IsFailure(e)) { failed = e; }
             }
-            catch (RefusedException e) { (reason, mayPass, asked) = (e.Message, e.MayPass, e.RetryAfter); }
-            catch (OperationCanceledException) { reason = "no answer in time"; }
-            catch (HttpRequestException e)
+            (string reason, bool mayPass, TimeSpan asked) = failed switch
             {
-                reason = e.GetBaseException().Message; // the outer ones only point to it
-                mayPass = e.HttpRequestError != HttpRequestError.SecureConnectionError;
-            }
-            catch (IOException e) when (e is not TileException) { reason = e.Message; }
+                RefusedException e => (e.Message, e.MayPass, e.RetryAfter),
+                OperationCanceledException => ("no answer in time", true, TimeSpan.Zero),
+                // The outer exceptions only point to the first one.
+                HttpRequestException e => (e.GetBaseException().Message, e.HttpRequestError != HttpRequestError.SecureConnectionError, TimeSpan.Zero),
+                _ => (failed.Message, true, TimeSpan.Zero),
+            };
+            failed = null;
 
             if (!mayPass || attempt == Attempts)
                 throw new IOException($"Can't download tile {name[..16]} from {_address}: {reason.TrimEnd('.')}. The tiles downloaded so far are kept in {Directory}.");
@@ -146,7 +217,10 @@ internal sealed class WebTileStore : ITileStore, IDisposable
         }
     }
 
-    private async Task<long> DownloadOnce(string name, int most)
+    // Whether a download failed without saying anything about the tile.
+    private static bool IsFailure(Exception e) => e is RefusedException or OperationCanceledException or HttpRequestException or (IOException and not TileException);
+
+    private async Task<long> DownloadOnce(string name, byte[] buffer, int most)
     {
         using var limit = new CancellationTokenSource();
         long start = Environment.TickCount64;
@@ -171,7 +245,7 @@ internal sealed class WebTileStore : ITileStore, IDisposable
         while (length < most)
         {
             Wait();
-            int n = await body.ReadAsync(_buffer.AsMemory(length, most - length), limit.Token).ConfigureAwait(false);
+            int n = await body.ReadAsync(buffer.AsMemory(length, most - length), limit.Token).ConfigureAwait(false);
             if (n == 0) break;
             length += n;
         }
@@ -181,8 +255,8 @@ internal sealed class WebTileStore : ITileStore, IDisposable
             if (await body.ReadAsync(new byte[1], limit.Token).ConfigureAwait(false) > 0)
                 throw new TileException(TileProblem.WrongLength, $"tile {name[..16]}: {_address} sent more than its {most} bytes");
         }
-        TilesDownloaded++;
-        BytesDownloaded += length;
+        Interlocked.Increment(ref _tilesDownloaded);
+        Interlocked.Add(ref _bytesDownloaded, length);
         return length;
     }
 
