@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- The README shows how to [check a real run](https://github.com/kdsmith18542/dotproof#check-a-real-run) of SmolLM2-135M without having the model. Its tiles, manifest and receipt are on [dotproof.smitech.cc](https://dotproof.smitech.cc/).
+
 ### Changed
 
 - `record`, `verify` and `verify-manifest` download up to eight tiles at once from an https address, before the run starts. The downloads stay within `--memory`, and fewer run at once when a server or connection can't keep up. See [Tiles from a web server](https://github.com/kdsmith18542/dotproof/blob/main/docs/tiles.md#tiles-from-a-web-server).
