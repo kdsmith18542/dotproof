@@ -210,7 +210,7 @@ dotnet tool uninstall DotProof.Tool --tool-path artifacts/tool
 2. After merging, wait until CI passes on `main`. The commands below take the version from a variable:
 
    ```sh
-   v=0.1.0-preview.5
+   v=0.1.0-preview.6
    ```
 
 3. Seal the packages on your own computer, if the repository has a [release key](#release-key). From an up-to-date `main`, download the packages that CI built, and sign them:

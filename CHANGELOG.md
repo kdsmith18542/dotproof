@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.6
 
-Signed receipts for search vectors, and tiles from a web server. Existing receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
+Signed receipts for search vectors, and tiles from a web server.
+
+```sh
+dotnet tool update --global DotProof.Tool --prerelease
+dotnet add package DotProof --prerelease
+dotnet add package DotProof.Contracts --prerelease
+```
+
+Existing receipts, manifests, keys and hashes don't change, and everything DotProof has written still reads.
 
 ### New
 
